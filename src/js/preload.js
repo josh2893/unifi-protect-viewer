@@ -34,6 +34,11 @@ const { contextBridge, ipcRenderer } = require('electron');
  */
 const UPV_LOG_IPC_CHANNEL = 'upv:log';
 
+// Desired grid streaming quality for this session ('low'|'auto'|'high').
+// Resolved at automation start from: active profile's `quality` field, then the
+// UPV_GRID_QUALITY env var, then the default 'low'. Read by the v4+ handler.
+let _desiredQuality = 'low';
+
 function installConsoleLogOverride() {
   const _originalConsoleLog = console.log;
   let _forwarding = false;
@@ -168,6 +173,16 @@ window.addEventListener(
  */
 async function startLiveviewAutomation() {
   const config = await ipc.invoke('configLoad');
+
+  // Resolve the desired grid quality for this session: per-profile setting wins,
+  // then the env default, then 'low'.
+  const envQuality =
+    (typeof process !== 'undefined' && process.env && process.env.UPV_GRID_QUALITY) || null;
+  const profileQuality = config && config.quality ? config.quality : null;
+  _desiredQuality = String(profileQuality || envQuality || 'low').toLowerCase();
+  console.log(
+    `[upv] quality: session target = "${_desiredQuality}" (profile=${profileQuality}, env=${envQuality})`,
+  );
 
   // Skip automation on our own HTML pages
   if (
@@ -367,6 +382,92 @@ function setReactInputValue(element, value) {
   const tracker = element._valueTracker;
   if (tracker) tracker.setValue(prev);
   element.dispatchEvent(ev);
+}
+
+/**
+ * Sets the UniFi Protect grid streaming quality (Low / Automatic / High).
+ *
+ * Why: on a low-power kiosk (e.g. a Pi decoding many streams in software) the
+ * default "Automatic"/"High" quality can saturate the CPU. Forcing "Low"
+ * dramatically reduces decode load. This is normally a manual click in the
+ * quality menu of the bottom control bar; here we drive it programmatically so
+ * a headless/no-mouse kiosk can set it on every load.
+ *
+ * The quality radios carry a stable `data-id` that maps to Protect's internal
+ * quality enum (more reliable than the hashed CSS classes):
+ *   data-id="2" -> Low Quality
+ *   data-id="1" -> Automatic
+ *   data-id="0" -> High Quality
+ *
+ * Strategy: open the quality menu (click QualityControls__Root button), wait for
+ * the radios to render, and if the desired one isn't already checked, click it.
+ * Idempotent and safe to run on every live-view load.
+ *
+ * @param {'low'|'auto'|'high'} desired
+ * @returns {Promise<boolean>} true if set (or already correct), false if controls absent
+ */
+async function setGridQuality(desired) {
+  const DATA_ID = { low: '2', auto: '1', high: '0' };
+  const targetId = DATA_ID[String(desired || 'low').toLowerCase()] || DATA_ID.low;
+
+  // The quality control lives in the bottom live controls bar. Find its button.
+  const qualityRoot = document.querySelector('[class^=QualityControls__Root]');
+  if (!qualityRoot) {
+    console.warn('[upv] quality: QualityControls__Root not found (controls not ready?)');
+    return false;
+  }
+
+  // If the menu radios are already present and the target is checked, do nothing.
+  const isTargetChecked = () => {
+    const input = document.querySelector(`input[role=radio][data-id="${targetId}"]`);
+    return input ? input.getAttribute('aria-checked') === 'true' || input.checked : false;
+  };
+  if (isTargetChecked()) {
+    console.log(`[upv] quality: already set to "${desired}" (data-id=${targetId})`);
+    return true;
+  }
+
+  // Open the menu by clicking the quality button.
+  const qualityButton = qualityRoot.querySelector('button') || qualityRoot;
+  simulateClick(qualityButton);
+
+  // Wait for the radio options to render in the menu.
+  const optionsReady = await waitUntil(
+    () => hasElements(document.querySelectorAll('input[role=radio][data-id]')),
+    3_000,
+  );
+  if (!optionsReady) {
+    console.warn('[upv] quality: menu options did not appear within 3 s');
+    return false;
+  }
+
+  // The radios are only in the DOM while the menu is open; now that it's open,
+  // re-check whether the target is already selected (avoids a redundant click).
+  if (isTargetChecked()) {
+    simulateClick(qualityButton); // close menu
+    console.log(`[upv] quality: already set to "${desired}" (data-id=${targetId})`);
+    return true;
+  }
+
+  const targetInput = document.querySelector(`input[role=radio][data-id="${targetId}"]`);
+  if (!targetInput) {
+    console.warn(`[upv] quality: option data-id="${targetId}" not found`);
+    return false;
+  }
+
+  // Click the label (clicking the radio's wrapping label is what Protect expects).
+  const targetLabel = targetInput.closest('label') || targetInput;
+  simulateClick(targetLabel);
+  // Also click the input itself as a fallback for the React radio handler.
+  simulateClick(targetInput);
+
+  // Confirm, then close the menu by clicking the button again.
+  const applied = await waitUntil(() => isTargetChecked(), 2_000);
+  simulateClick(qualityButton); // close menu
+  console.log(
+    `[upv] quality: requested "${desired}" (data-id=${targetId}); applied=${applied}`,
+  );
+  return applied;
 }
 
 /** Closes all open React modal portals by clicking their close icon. */
@@ -677,6 +778,57 @@ async function applyLiveviewV4andNewer() {
     console.log(
       `[upv] v4+: persisted maxWidth="${computedMaxWidth}" via <style id="${persistStyleId}">`,
     );
+  }
+
+  // Kiosk: set the grid streaming quality BEFORE hiding the control bar, since
+  // setting it requires clicking the (still-visible) quality menu. The target is
+  // resolved at automation start (per-profile setting, else UPV_GRID_QUALITY env,
+  // else 'low').
+  try {
+    const desiredQuality = _desiredQuality || 'low';
+    // Wait briefly for the quality control to exist before driving it.
+    const qReady = await waitUntil(
+      () => !!document.querySelector('[class^=QualityControls__Root]'),
+      5_000,
+    );
+    if (qReady) {
+      await setGridQuality(desiredQuality);
+    } else {
+      console.warn('[upv] quality: control bar not found within 5 s; skipping quality set');
+    }
+  } catch (e) {
+    console.warn(`[upv] quality: error setting grid quality: ${e && e.message}`);
+  }
+
+  // Kiosk hardening: hide the mouse cursor and suppress the hover-activated
+  // tile controls / bottom dashboard bar. On a no-mouse kiosk (especially under
+  // Wayland/labwc, where unclutter and xdotool don't work) the pointer can sit
+  // parked over a tile and keep these overlays permanently visible. Forcing
+  // them off in persistent CSS solves both the cursor and the stuck controls,
+  // and survives React re-mounts (unlike one-shot inline styles).
+  const kioskStyleId = '__upv_kiosk_hide';
+  if (!document.getElementById(kioskStyleId)) {
+    const kioskStyle = document.createElement('style');
+    kioskStyle.id = kioskStyleId;
+    kioskStyle.textContent = [
+      // Hide the cursor everywhere.
+      `*{cursor:none!important;}`,
+      // Per-camera hover option buttons (the gear/options that appear on hover).
+      `[data-testid="option"]{display:none!important;}`,
+      // Top-left player controls that appear on tile hover.
+      `[class^=PlayerTopLeftControls__ButtonGroup]{display:none!important;}`,
+      `[class^=LiveViewGridSlot__PlayerOptions]{display:none!important;}`,
+      // Bottom live controls bar: dashboard/viewport tabs, quality + fullscreen.
+      // NOTE: the app does its own fullscreen via Electron (win.setFullScreen),
+      // so hiding Protect's own fullscreen button here does NOT break fullscreen.
+      `[class^=LiveviewControls__LiveControlsContainer]{display:none!important;}`,
+      // Bottom dashboard bar / widgets and expand controls.
+      `[class^=dashboard__Widgets]{display:none!important;}`,
+      `[class^=dashboard__ExpandButton]{display:none!important;}`,
+      `[class^=ExpandButton__Root]{display:none!important;}`,
+    ].join('');
+    document.head.appendChild(kioskStyle);
+    console.log(`[upv] v4+: applied kiosk cursor/control hiding via <style id="${kioskStyleId}">`);
   }
 
   console.log('[upv] v4+: waiting for per-camera option buttons');

@@ -227,6 +227,24 @@ function clearAll() {
   store.clear();
 }
 
+// ── Web remote-config auth ──────────────────────────────────────────────────────
+// Stores the credentials for the optional web configuration interface.
+// Password is stored as a salted scrypt hash (never plaintext). The whole
+// object also sits inside the encrypted store when in portable mode.
+
+/**
+ * Returns the web auth record, or null if never initialised.
+ * @returns {{ user: string, salt: string, hash: string, mustChange: boolean }|null}
+ */
+function getWebAuth() {
+  return store.get('webAuth', null);
+}
+
+/** Persists the web auth record. */
+function setWebAuth(record) {
+  store.set('webAuth', record);
+}
+
 module.exports = {
   isPortable,
   getConfig,
@@ -246,4 +264,6 @@ module.exports = {
   isInitialised,
   markInitialised,
   clearAll,
+  getWebAuth,
+  setWebAuth,
 };

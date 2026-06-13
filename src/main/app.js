@@ -23,8 +23,29 @@ app.commandLine.appendSwitch('ignore-certificate-errors', 'true');
 // Chromium to use GPU rasterization and the VA-API / V4L2 video decoders. They
 // are best-effort: whether hardware decode actually engages depends on the
 // platform, GPU driver, and Electron build. They are harmless if unsupported.
-// Set UPV_DISABLE_GPU_FLAGS=true to skip them (e.g. if they cause artefacts).
-if (process.env.UPV_DISABLE_GPU_FLAGS !== 'true') {
+//
+// Enable/disable precedence (so the web interface toggle works):
+//   1. The flag file written by the web Settings tab ('1' = on, '0' = off)
+//      wins when present (persisted under the user's config dir).
+//   2. Otherwise the env var UPV_DISABLE_GPU_FLAGS=true disables them.
+//   3. Otherwise they are enabled (default).
+function gpuFlagsEnabled() {
+  try {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const flagPath =
+      process.env.UPV_GPU_FLAG_FILE ||
+      require('node:path').join(os.homedir(), '.config', 'unifi-protect-viewer', 'gpu-enabled');
+    if (fs.existsSync(flagPath)) {
+      return fs.readFileSync(flagPath, 'utf8').trim() !== '0';
+    }
+  } catch (_) {
+    /* fall through to env */
+  }
+  return process.env.UPV_DISABLE_GPU_FLAGS !== 'true';
+}
+
+if (gpuFlagsEnabled()) {
   app.commandLine.appendSwitch('ignore-gpu-blocklist');
   app.commandLine.appendSwitch('enable-gpu-rasterization');
   app.commandLine.appendSwitch('enable-zero-copy');

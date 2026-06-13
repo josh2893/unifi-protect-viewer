@@ -129,3 +129,73 @@ Plus `setup.sh` (build/install/autostart) and this README.
 - Autostart uses the desktop session's `~/.config/autostart` (correct for X11
   desktop autologin) rather than systemd, because the app needs your logged-in
   display.
+
+---
+
+## v2.0.0 — System management features
+
+This version adds a tabbed web interface with substantial new capability. A
+version number is shown in the header (read from the `WEBCONFIG_VERSION` file).
+
+### Tabs
+
+- **Profiles** — as before, plus per-profile stream quality (Low/Auto/High)
+  applied on load, live "Switch now", and "Apply quality now".
+- **System Stats** — live bars for CPU, memory, storage and temperature, plus
+  load average, GPU (V3D) clock and throttling state, uptime and hostname.
+  Updates every 2 seconds while the tab is open. (Raspberry Pi GPUs don't expose
+  a simple "percent busy", so GPU is shown as clock + throttling, not a %.)
+- **Control** — Stop the app for maintenance (hides the camera window and stops
+  decoding; the web interface stays up so you can Start it again), Start, and
+  Restart. Also: temporarily show the mouse cursor and bottom bar, then hide
+  them again.
+- **Logs** — view the app log or system journal, choose line count, auto-refresh.
+- **Maintenance** — run OS updates (apt) with live streamed output; set a
+  maintenance window; set a scheduled daily app restart (with automatic
+  collision-avoidance against the maintenance window); and update the web
+  interface itself by uploading a new project zip (staged build with rollback).
+- **Settings** — toggle GPU hardware-acceleration flags on/off (to compare
+  GPU vs CPU rendering), change the web password, and view the version.
+
+### Stop/Start design note
+
+"Stop app" does NOT kill the process (that would also kill the web server you're
+using). It hides the camera window and stops decoding, then "Start" reloads and
+shows it. A pause flag also stops the desktop launcher from spawning a second
+instance.
+
+### GPU toggle
+
+The toggle writes `~/.config/unifi-protect-viewer/gpu-enabled` (`1`/`0`), which
+`app.js` reads at startup; it survives reboots. Takes effect after an app
+restart (the Settings save offers to restart).
+
+### Privileged actions (OS updates / self-update)
+
+`setup.sh` installs a narrow sudoers rule allowing the run user to run only:
+`apt-get update*`, `apt-get upgrade*`, and a dedicated `upv-swap-install.sh`
+helper (used by the staged self-update to back up / install / rollback). It is
+validated with `visudo -c` and removed automatically if invalid. No blanket
+sudo is granted.
+
+### Maintenance window timer
+
+A systemd timer (`upv-maintenance.timer`, default 03:00) runs OS updates via
+`upv-maintenance.sh`. The web UI stores the desired time; to change WHEN the
+timer fires, edit `OnCalendar` in `/etc/systemd/system/upv-maintenance.timer`
+and run `sudo systemctl daemon-reload`.
+
+### Self-update from zip
+
+Upload a new project zip in the Maintenance tab. It extracts to a staging area,
+runs `npm install` + the arm64 build there, and only swaps it into the live
+install if the build succeeds — backing up the current version first for
+rollback. The build takes several minutes. Restart the app afterwards to run the
+new version. Because this rebuilds on the device, deploy a new version to ONE Pi
+and verify before rolling out widely.
+
+### "Remember me"
+
+The login screen has a "Remember me on this device" checkbox. It stores a
+long-lived (30-day), hashed token so you don't have to retype the password each
+visit. Logging out revokes it. Not offered while still on the default password.

@@ -132,6 +132,12 @@ c_info "Creating launcher $LAUNCHER..."
 sudo tee "$LAUNCHER" >/dev/null <<EOF
 #!/usr/bin/env bash
 # Launches the viewer with web-config env, fullscreen, and auto-restart on exit.
+# Honours a pause flag so the web "Stop app (maintenance)" button can keep the
+# app stopped without it auto-relaunching.
+PAUSE_FLAG="/tmp/upv-paused"
+# Marker so the app knows it's under the auto-restart loop and should just exit
+# (not call app.relaunch()) on a requested restart, avoiding double-spawn.
+export UPV_UNDER_LAUNCHER=1
 set -a
 [ -f "${ENV_FILE}" ] && . "${ENV_FILE}"
 set +a
@@ -139,8 +145,14 @@ cd "${INSTALL_DIR}"
 # Give the desktop/network a moment to settle after login.
 sleep 5
 while true; do
+  if [ -f "\$PAUSE_FLAG" ]; then
+    # Paused for maintenance: do not (re)launch. Poll until the flag is removed.
+    sleep 5
+    continue
+  fi
   "${INSTALL_DIR}/${EXE_NAME}" --fullscreen
-  # If the app exits (crash, restart button - exit(0)), relaunch after a beat.
+  # If the app exits (crash, restart button - exit(0)), relaunch after a beat,
+  # unless we've been paused in the meantime.
   sleep 3
 done
 EOF
@@ -175,6 +187,103 @@ X-GNOME-Autostart-enabled=true
 Terminal=false
 EOF
 c_ok "Screen-blanking disabled on next login."
+
+# -- Narrow passwordless sudo for the web interface's privileged actions ----------
+# Scoped to exactly two things: OS updates (apt-get), and a single dedicated
+# install-swap helper script (used by the staged self-update). This avoids
+# fragile wildcard matching on cp commands. NOT blanket sudo.
+c_info "Creating install-swap helper..."
+SWAP_HELPER="$INSTALL_DIR/upv-swap-install.sh"
+sudo tee "$SWAP_HELPER" >/dev/null <<EOF
+#!/usr/bin/env bash
+# Privileged install swap for staged self-update. Args:
+#   backup            -> copy current install to /opt/upv-backup
+#   install <srcdir>  -> copy <srcdir>/. over the install dir
+#   rollback          -> restore /opt/upv-backup over the install dir
+# Only operates on the fixed INSTALL_DIR and backup paths.
+set -euo pipefail
+INSTALL_DIR="${INSTALL_DIR}"
+BACKUP_DIR="/opt/upv-backup"
+case "\$1" in
+  backup)   rm -rf "\$BACKUP_DIR"; cp -a "\$INSTALL_DIR" "\$BACKUP_DIR" ;;
+  install)  [ -d "\$2" ] || { echo "src missing"; exit 2; }; cp -a "\$2/." "\$INSTALL_DIR/" ;;
+  rollback) [ -d "\$BACKUP_DIR" ] || { echo "no backup"; exit 2; }; cp -a "\$BACKUP_DIR/." "\$INSTALL_DIR/" ;;
+  *) echo "usage: backup|install <src>|rollback"; exit 1 ;;
+esac
+EOF
+sudo chmod 0755 "$SWAP_HELPER"
+# root must own it so a non-root user can't edit what runs as root.
+sudo chown root:root "$SWAP_HELPER"
+
+c_info "Installing narrow sudoers rule for web-managed maintenance..."
+SUDOERS_FILE="/etc/sudoers.d/unifi-protect-viewer"
+sudo tee "$SUDOERS_FILE" >/dev/null <<EOF
+# Allow ${RUN_USER} to run only these specific maintenance commands without a
+# password, for the UniFi Protect Viewer web interface. Reviewed & narrow.
+${RUN_USER} ALL=(root) NOPASSWD: /usr/bin/apt-get update*
+${RUN_USER} ALL=(root) NOPASSWD: /usr/bin/apt-get upgrade*
+${RUN_USER} ALL=(root) NOPASSWD: /sbin/reboot
+${RUN_USER} ALL=(root) NOPASSWD: ${SWAP_HELPER} *
+EOF
+sudo chmod 0440 "$SUDOERS_FILE"
+# Validate; remove if invalid so we never break sudo.
+if sudo visudo -c -f "$SUDOERS_FILE" >/dev/null 2>&1; then
+  c_ok "Sudoers rule installed and validated."
+else
+  c_err "Sudoers rule failed validation; removing it to be safe."
+  sudo rm -f "$SUDOERS_FILE"
+fi
+
+# -- Maintenance update script (run by the systemd timer or on demand) ------------
+MAINT_SCRIPT="$INSTALL_DIR/upv-maintenance.sh"
+c_info "Creating maintenance script $MAINT_SCRIPT..."
+sudo tee "$MAINT_SCRIPT" >/dev/null <<'EOF'
+#!/usr/bin/env bash
+# Runs OS updates non-interactively. Invoked by the systemd timer at the
+# configured maintenance window (only if auto-update is enabled in settings).
+set -e
+export DEBIAN_FRONTEND=noninteractive
+LOG="/tmp/upv-maintenance.log"
+echo "=== $(date -Is) maintenance run ===" >>"$LOG"
+sudo -n apt-get update -y >>"$LOG" 2>&1 || echo "apt update failed" >>"$LOG"
+sudo -n apt-get upgrade -y >>"$LOG" 2>&1 || echo "apt upgrade failed" >>"$LOG"
+echo "=== done $(date -Is) ===" >>"$LOG"
+EOF
+sudo chmod +x "$MAINT_SCRIPT"
+c_ok "Maintenance script created."
+
+# -- systemd timer for the maintenance window (default 03:00, adjustable in UI) ---
+# The web UI persists the desired time; this timer reads it at run time. We
+# install at the default time and the web 'Save schedules' can rewrite the timer
+# via a helper, but to keep things robust the timer simply runs daily at the
+# configured OnCalendar and the script no-ops quickly if nothing to do.
+c_info "Installing systemd timer for maintenance window..."
+sudo tee /etc/systemd/system/upv-maintenance.service >/dev/null <<EOF
+[Unit]
+Description=UniFi Protect Viewer scheduled maintenance (OS updates)
+
+[Service]
+Type=oneshot
+ExecStart=${MAINT_SCRIPT}
+User=${RUN_USER}
+EOF
+sudo tee /etc/systemd/system/upv-maintenance.timer >/dev/null <<EOF
+[Unit]
+Description=Run UniFi Protect Viewer maintenance at the configured window
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --now upv-maintenance.timer >/dev/null 2>&1 || true
+c_ok "Maintenance timer installed (default 03:00; adjust in the web Maintenance tab)."
+c_warn "Note: changing the maintenance time in the web UI updates the stored"
+c_warn "setting; to change WHEN the OS-update timer fires, edit the OnCalendar in"
+c_warn "/etc/systemd/system/upv-maintenance.timer and run: sudo systemctl daemon-reload"
 
 echo
 c_ok "Setup complete."

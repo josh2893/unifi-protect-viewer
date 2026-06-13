@@ -245,6 +245,37 @@ function setWebAuth(record) {
   store.set('webAuth', record);
 }
 
+// ── Web settings (GPU, schedules, maintenance window, remember-me tokens) ───────
+// A single object bag for all web-interface-managed settings, kept in the
+// encrypted store alongside everything else.
+
+const WEB_SETTINGS_DEFAULTS = {
+  gpuEnabled: true, // hardware acceleration flags on/off
+  scheduledRestart: { enabled: false, time: '04:00' }, // daily app restart HH:MM
+  maintenanceWindow: { enabled: false, time: '03:00', autoUpdate: false }, // OS update window
+  rememberTokens: [], // array of {token, created} for "remember me" login
+};
+
+/** Returns the web settings object, merged over defaults. */
+function getWebSettings() {
+  const stored = store.get('webSettings', {});
+  return {
+    ...WEB_SETTINGS_DEFAULTS,
+    ...stored,
+    scheduledRestart: { ...WEB_SETTINGS_DEFAULTS.scheduledRestart, ...(stored.scheduledRestart || {}) },
+    maintenanceWindow: { ...WEB_SETTINGS_DEFAULTS.maintenanceWindow, ...(stored.maintenanceWindow || {}) },
+    rememberTokens: Array.isArray(stored.rememberTokens) ? stored.rememberTokens : [],
+  };
+}
+
+/** Persists a partial patch to the web settings object. */
+function setWebSettings(patch) {
+  const current = getWebSettings();
+  const next = { ...current, ...patch };
+  store.set('webSettings', next);
+  return next;
+}
+
 module.exports = {
   isPortable,
   getConfig,
@@ -266,4 +297,6 @@ module.exports = {
   clearAll,
   getWebAuth,
   setWebAuth,
+  getWebSettings,
+  setWebSettings,
 };

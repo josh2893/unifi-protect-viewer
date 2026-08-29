@@ -30,7 +30,7 @@ Find the Pi's IP with `hostname -I`.
 
 ## What setup.sh does
 
-1. Installs Node.js 20 (only if a suitable version isn't already present).
+1. Installs Node.js 22 (only if a suitable version isn't already present).
 2. Installs build tools and the runtime libraries Electron needs on Pi OS.
 3. Runs `npm install` and `npm run build:linux:arm64` from this folder.
 4. Installs the built app to `/opt/unifi-protect-viewer`.

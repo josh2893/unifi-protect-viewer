@@ -610,6 +610,82 @@ describe('preload.js login – performLogin selector contracts', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
+// § LOGIN – performLogin "Remember Me" checkbox contracts (GitHub issue #17)
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('preload.js login – performLogin "Remember Me" checkbox contracts', () => {
+  test('looks up the checkbox via getElementsByName("rememberMe")[0]', () => {
+    assert.ok(
+      preloadSource.includes("document.getElementsByName('rememberMe')[0]"),
+      'performLogin must look up the checkbox via getElementsByName("rememberMe")[0]',
+    );
+  });
+
+  test('falls back to querySelector("#rememberMe, input[type=\\"checkbox\\"]") when absent', () => {
+    assert.ok(
+      preloadSource.includes('document.querySelector(\'#rememberMe, input[type="checkbox"]\')'),
+      'performLogin must fall back to querySelector(\'#rememberMe, input[type="checkbox"]\')',
+    );
+  });
+
+  test('clicks the checkbox via simulateClick(rememberMe) (not direct .click())', () => {
+    assert.ok(
+      preloadSource.includes('simulateClick(rememberMe)'),
+      'performLogin must use simulateClick(rememberMe) to tick the checkbox',
+    );
+  });
+
+  test('checks rememberMe.checked before clicking (skip if already ticked)', () => {
+    assert.ok(
+      preloadSource.includes('rememberMe.checked'),
+      'performLogin must check rememberMe.checked before clicking',
+    );
+  });
+
+  test('logs a message when no "Remember Me" checkbox is found (optional checkbox)', () => {
+    assert.ok(
+      preloadSource.includes('no "Remember Me" checkbox found'),
+      'performLogin must log when the optional "Remember Me" checkbox is absent',
+    );
+  });
+
+  test('does not throw when getElementsByName/querySelector both return nothing', () => {
+    assert.doesNotThrow(() =>
+      runInSandbox({
+        document: {
+          URL: 'https://cam.local/login',
+          getElementById: () => null,
+          createElement: () => makeEl('div'),
+          getElementsByTagName: () => [makeEl('button')],
+          getElementsByClassName: () => ({ length: 0 }),
+          getElementsByName: () => [undefined],
+          querySelectorAll: () => makeNodeList([]),
+          querySelector: () => null,
+          head: { appendChild: () => {} },
+          body: { appendChild: () => {}, style: {}, insertAdjacentHTML: () => {} },
+        },
+        window: { addEventListener: () => {} },
+      }),
+    );
+  });
+
+  test('"Remember Me" checkbox handling happens before the submit button click', () => {
+    // The checkbox lookup/click must occur before the final submit button click
+    // so that the checkbox state is applied prior to form submission.
+    const rememberMeIdx = preloadSource.indexOf("document.getElementsByName('rememberMe')[0]");
+    const submitClickIdx = preloadSource.indexOf(
+      "simulateClick(document.getElementsByTagName('button')[0])",
+    );
+    assert.ok(rememberMeIdx !== -1, 'rememberMe lookup must exist');
+    assert.ok(submitClickIdx !== -1, 'submit button click must exist');
+    assert.ok(
+      rememberMeIdx < submitClickIdx,
+      '"Remember Me" checkbox handling must occur before the submit button click',
+    );
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
 // § DARK THEME – activateDarkTheme selector contracts
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -696,10 +772,10 @@ describe('preload.js dark theme – activateDarkTheme', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('preload.js – resolveProtectVersion', () => {
-  test('CSS selector for version spans is exactly "[class^=Version__Item] > span"', () => {
+  test('DOM selector covers Version__Item spans (pre-7.x) and Version__Row (7.x+)', () => {
     assert.ok(
-      preloadSource.includes('[class^=Version__Item] > span'),
-      'version selector must be "[class^=Version__Item] > span"',
+      preloadSource.includes('[class^=Version__Item] > span, [class^=Version__Row]'),
+      'version detection must query both the pre-7.x span and the 7.x row elements',
     );
   });
 
@@ -720,10 +796,10 @@ describe('preload.js – resolveProtectVersion', () => {
     );
   });
 
-  test('strips "Protect" prefix and trims result', () => {
+  test('extracts major version via unanchored /Protect\\s+(\\d+)\\. regex (both DOM formats)', () => {
     assert.ok(
-      preloadSource.includes(".replace('Protect', '').trim()"),
-      'resolveProtectVersion must call .replace("Protect", "").trim()',
+      preloadSource.includes('/Protect\\s+(\\d+)\\./'),
+      'resolveProtectVersion must match the version number after "Protect" in either DOM format',
     );
   });
 
@@ -1025,10 +1101,50 @@ describe('preload.js – liveview v4+ selector contracts', () => {
     });
   }
 
-  test('v4+ sets viewport maxWidth to calc(100vh * 1.7777...)', () => {
+  test('v4+ sets viewport maxHeight to 100vh', () => {
     assert.ok(
-      preloadSource.includes('calc(100vh * 1.7777777777777777)'),
-      'v4+ viewport maxWidth must be "calc(100vh * 1.7777777777777777)"',
+      preloadSource.includes("'maxHeight', '100vh'"),
+      'v4+ viewport maxHeight must be "100vh"',
+    );
+  });
+
+  test('v4+ clips viewport wrapper overflow', () => {
+    assert.ok(
+      preloadSource.includes("applyStyle(viewportWrapperEl, 'overflow', 'hidden')"),
+      'v4+ must set overflow hidden on the viewport wrapper',
+    );
+  });
+
+  test('v4+ derives viewport maxWidth from the grid aspect, not a fixed 16:9', () => {
+    assert.ok(
+      preloadSource.includes('const SLOT_ASPECT = 1.7777777777777777'),
+      'v4+ must base the cap on a 16:9 slot aspect constant',
+    );
+    assert.ok(
+      preloadSource.includes('calc(100vh * ${SLOT_ASPECT} * ${cols} / ${rows})'),
+      'v4+ cap must scale by the grid column/row count',
+    );
+  });
+
+  test('v4+ re-fits the grid on layout change instead of pinning a stale cap', () => {
+    assert.ok(
+      preloadSource.includes('function watchGridLayout'),
+      'v4+ must install a grid layout watcher',
+    );
+    assert.ok(
+      !preloadSource.includes('if (!document.getElementById(persistStyleId))'),
+      'v4+ must not write the persisted max-width rule only once',
+    );
+  });
+
+  test('v4+ persists max-height and overflow in the style tag', () => {
+    assert.ok(
+      preloadSource.includes('max-height:100vh!important'),
+      'persisted style must include max-height',
+    );
+    assert.ok(
+      preloadSource.includes('overflow:hidden!important'),
+      'persisted style must include overflow hidden',
     );
   });
 
@@ -1100,6 +1216,177 @@ describe('preload.js – scheduleSessionRenewal', () => {
       reloadCalled,
       false,
       'location.reload must not be called when no session expiry in localStorage',
+    );
+  });
+
+  test('does not reload on NaN expiresAt', () => {
+    let reloadCalled = false;
+    assert.doesNotThrow(() =>
+      runInSandbox({
+        localStorage: { getItem: () => 'abc' },
+        sessionStorage: { getItem: () => null, setItem: () => {} },
+        location: {
+          href: null,
+          reload: () => {
+            reloadCalled = true;
+          },
+        },
+        window: { addEventListener: () => {} },
+      }),
+    );
+    assert.strictEqual(
+      reloadCalled,
+      false,
+      'location.reload must not be called when expiresAt is NaN',
+    );
+  });
+
+  test('does not start polling loop on past-dated expiresAt', () => {
+    let reloadCalled = false;
+    let intervalCount = 0;
+    assert.doesNotThrow(() =>
+      runInSandbox({
+        localStorage: { getItem: () => String(Date.now() - 86_400_000) },
+        sessionStorage: { getItem: () => null, setItem: () => {} },
+        location: {
+          href: null,
+          reload: () => {
+            reloadCalled = true;
+          },
+        },
+        setInterval: (fn, ms) => {
+          intervalCount++;
+          fn();
+          return 2;
+        },
+        window: { addEventListener: () => {} },
+      }),
+    );
+    // past-dated should trigger immediate reload (1 call), not start a polling loop
+    assert.ok(
+      intervalCount < 2,
+      'should not start a polling loop for past-dated expiresAt (intervalCount: ' +
+        intervalCount +
+        ')',
+    );
+  });
+
+  test('has immediate reload path for past-dated expiresAt', () => {
+    // The immediate reload is triggered asynchronously (await wait + location.reload),
+    // so we verify the code path exists via source inspection.
+    assert.ok(
+      preloadSource.includes('already past renewal threshold'),
+      'scheduleSessionRenewal must have an immediate reload path for past-dated expiresAt',
+    );
+    // Verify the reload path calls showOverlay + setOverlayStatus + location.reload
+    const pastGuardIdx = preloadSource.indexOf('already past renewal threshold');
+    assert.ok(pastGuardIdx !== -1, 'past-dated guard message must exist');
+    const reloadAfterGuard = preloadSource.indexOf('location.reload()', pastGuardIdx);
+    assert.ok(
+      reloadAfterGuard !== -1,
+      'location.reload() must be called in the past-dated guard path',
+    );
+  });
+
+  test('does not reload on identical stale value (anti-loop)', () => {
+    const staleValue = String(Date.now() - 86_400_000);
+    let reloadCalled = false;
+    assert.doesNotThrow(() =>
+      runInSandbox({
+        localStorage: { getItem: () => staleValue },
+        sessionStorage: { getItem: () => staleValue, setItem: () => {} },
+        location: {
+          href: null,
+          reload: () => {
+            reloadCalled = true;
+          },
+        },
+        window: { addEventListener: () => {} },
+      }),
+    );
+    assert.strictEqual(
+      reloadCalled,
+      false,
+      'location.reload must not be called when sessionStorage has identical stale value (anti-loop)',
+    );
+  });
+
+  test('has NaN guard (Number.isNaN)', () => {
+    assert.ok(
+      preloadSource.includes('Number.isNaN'),
+      'scheduleSessionRenewal must guard against NaN expiresAt using Number.isNaN',
+    );
+  });
+
+  test('has anti-loop mechanism (sessionStorage)', () => {
+    assert.ok(
+      preloadSource.includes('sessionStorage'),
+      'scheduleSessionRenewal must use sessionStorage for anti-loop protection',
+    );
+  });
+
+  test('has try-catch around sessionStorage access', () => {
+    const funcStart = preloadSource.indexOf('async function scheduleSessionRenewal');
+    const funcEnd = preloadSource.indexOf('\n}', funcStart + 100);
+    const funcBody = preloadSource.slice(funcStart, funcEnd);
+    assert.ok(
+      funcBody.includes('try') && funcBody.includes('catch'),
+      'scheduleSessionRenewal must have try-catch around sessionStorage access',
+    );
+  });
+
+  test('does not crash when sessionStorage throws (graceful degradation)', () => {
+    const pastExpiry = String(Date.now() - 86_400_000);
+    assert.doesNotThrow(() =>
+      runInSandbox({
+        localStorage: { getItem: () => pastExpiry },
+        sessionStorage: {
+          getItem: () => {
+            throw new Error('SecurityError');
+          },
+          setItem: () => {
+            throw new Error('SecurityError');
+          },
+        },
+        location: {
+          href: null,
+          reload: () => {},
+        },
+        window: { addEventListener: () => {} },
+      }),
+    );
+  });
+
+  test('normal polling path calls waitUntil for future expiresAt', () => {
+    const pastGuardReload = preloadSource.indexOf('location.reload()');
+    const waitUntilAfter = preloadSource.indexOf('waitUntil', pastGuardReload + 50);
+    assert.ok(
+      waitUntilAfter !== -1,
+      'scheduleSessionRenewal must call waitUntil for the normal polling path',
+    );
+    const intervalAfter = preloadSource.indexOf('60_000', pastGuardReload);
+    assert.ok(intervalAfter !== -1, 'normal polling path must use 60_000ms interval');
+  });
+
+  test('normal polling path uses currentUrlIncludes escape', () => {
+    const funcStart = preloadSource.indexOf('async function scheduleSessionRenewal');
+    const funcBody = preloadSource.slice(funcStart);
+    assert.ok(
+      funcBody.includes('currentUrlIncludes'),
+      'normal polling path must check currentUrlIncludes to allow escape',
+    );
+  });
+});
+
+describe('preload.js – installConsoleLogOverride', () => {
+  test('also overrides console.warn for IPC forwarding', () => {
+    assert.ok(
+      preloadSource.includes('console.warn = function'),
+      'preload must override console.warn for IPC forwarding',
+    );
+    assert.ok(
+      preloadSource.includes('_originalConsoleWarn'),
+      'preload must preserve original console.warn',
     );
   });
 });

@@ -10,7 +10,7 @@
 #   ./setup.sh
 #
 # What it does:
-#   1. Installs Node.js 20 (if a suitable version isn't already present).
+#   1. Installs Node.js 22 (if a suitable version isn't already present).
 #   2. Installs build prerequisites.
 #   3. Runs `npm install` and builds the linux-arm64 app from this folder.
 #   4. Installs the built app to /opt/unifi-protect-viewer.
@@ -49,17 +49,17 @@ fi
 need_node=1
 if command -v node >/dev/null 2>&1; then
   major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
-  if [[ "$major" -ge 20 ]]; then
+  if [[ "$major" -ge 22 ]]; then
     need_node=0
     c_ok "Node.js $(node -v) already present."
   else
-    c_warn "Node.js $(node -v) is too old (need >= 20)."
+    c_warn "Node.js $(node -v) is too old (need >= 22)."
   fi
 fi
 
 if [[ "$need_node" -eq 1 ]]; then
-  c_info "Installing Node.js 20 via NodeSource..."
-  curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+  c_info "Installing Node.js 22 via NodeSource..."
+  curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
   sudo apt-get install -y nodejs
   c_ok "Installed Node.js $(node -v)."
 fi
@@ -135,6 +135,7 @@ sudo tee "$LAUNCHER" >/dev/null <<EOF
 # Honours a pause flag so the web "Stop app (maintenance)" button can keep the
 # app stopped without it auto-relaunching.
 PAUSE_FLAG="/tmp/upv-paused"
+APP_BIN="${INSTALL_DIR}/${EXE_NAME}"
 # Marker so the app knows it's under the auto-restart loop and should just exit
 # (not call app.relaunch()) on a requested restart, avoiding double-spawn.
 export UPV_UNDER_LAUNCHER=1
@@ -142,18 +143,54 @@ set -a
 [ -f "${ENV_FILE}" ] && . "${ENV_FILE}"
 set +a
 cd "${INSTALL_DIR}"
+
+# Reap any viewer instance this loop does not own. Between iterations the
+# launcher has no live child, so anything matching here is a stray - e.g. a
+# detached copy left behind by an older build whose app.relaunch() raced this
+# loop. A stray doubles CPU load (every camera stream decoded twice) and holds
+# the web-config port, so clear it before every spawn.
+reap_strays() {
+  if pgrep -f "^\${APP_BIN} --fullscreen" >/dev/null 2>&1; then
+    echo "[upv-launch] stray viewer instance found - terminating" >&2
+    pkill -f "^\${APP_BIN} --fullscreen" 2>/dev/null || true
+    sleep 2
+    pkill -9 -f "^\${APP_BIN} --fullscreen" 2>/dev/null || true
+    sleep 1
+  fi
+}
+
 # Give the desktop/network a moment to settle after login.
 sleep 5
+fail_streak=0
 while true; do
   if [ -f "\$PAUSE_FLAG" ]; then
     # Paused for maintenance: do not (re)launch. Poll until the flag is removed.
     sleep 5
     continue
   fi
-  "${INSTALL_DIR}/${EXE_NAME}" --fullscreen
-  # If the app exits (crash, restart button - exit(0)), relaunch after a beat,
-  # unless we've been paused in the meantime.
-  sleep 3
+
+  reap_strays
+
+  start_ts=\$(date +%s)
+  "\$APP_BIN" --fullscreen
+  rc=\$?
+  run_secs=\$(( \$(date +%s) - start_ts ))
+
+  # Track consecutive fast exits so a persistent failure (bad config, lost
+  # single-instance lock) backs off instead of spinning the CPU.
+  if [ "\$run_secs" -lt 15 ]; then
+    fail_streak=\$(( fail_streak + 1 ))
+  else
+    fail_streak=0
+  fi
+
+  delay=3
+  if [ "\$fail_streak" -ge 3 ]; then
+    delay=\$(( fail_streak * 10 ))
+    [ "\$delay" -gt 300 ] && delay=300
+    echo "[upv-launch] exited after \${run_secs}s (rc=\${rc}), streak=\${fail_streak} - backing off \${delay}s" >&2
+  fi
+  sleep "\$delay"
 done
 EOF
 sudo chmod +x "$LAUNCHER"
@@ -224,6 +261,7 @@ ${RUN_USER} ALL=(root) NOPASSWD: /usr/bin/apt-get update*
 ${RUN_USER} ALL=(root) NOPASSWD: /usr/bin/apt-get upgrade*
 ${RUN_USER} ALL=(root) NOPASSWD: /sbin/reboot
 ${RUN_USER} ALL=(root) NOPASSWD: ${SWAP_HELPER} *
+${RUN_USER} ALL=(root) NOPASSWD: ${INSTALL_DIR}/upv-set-maintenance.sh *
 EOF
 sudo chmod 0440 "$SUDOERS_FILE"
 # Validate; remove if invalid so we never break sudo.
@@ -239,25 +277,124 @@ MAINT_SCRIPT="$INSTALL_DIR/upv-maintenance.sh"
 c_info "Creating maintenance script $MAINT_SCRIPT..."
 sudo tee "$MAINT_SCRIPT" >/dev/null <<'EOF'
 #!/usr/bin/env bash
-# Runs OS updates non-interactively. Invoked by the systemd timer at the
-# configured maintenance window (only if auto-update is enabled in settings).
-set -e
+# Runs OS updates non-interactively, but ONLY when the web UI says to.
+#
+# The systemd timer is reconciled with the stored settings whenever they are
+# saved, but the timer is system state and the settings are app state, so they
+# can drift (a restored image, a manual systemctl enable, an upgrade from a
+# build that never reconciled). This script therefore re-checks the stored
+# settings itself and no-ops if maintenance or auto-update is switched off.
+# Without this check a disabled maintenance window still patched the box every
+# night - including Chromium, on a kiosk, unattended.
+set -u
 export DEBIAN_FRONTEND=noninteractive
 LOG="/tmp/upv-maintenance.log"
-echo "=== $(date -Is) maintenance run ===" >>"$LOG"
-sudo -n apt-get update -y >>"$LOG" 2>&1 || echo "apt update failed" >>"$LOG"
-sudo -n apt-get upgrade -y >>"$LOG" 2>&1 || echo "apt upgrade failed" >>"$LOG"
-echo "=== done $(date -Is) ===" >>"$LOG"
+CONFIG="${UPV_CONFIG_FILE:-$HOME/.config/unifi-protect-viewer/config.json}"
+
+log() { echo "$(date -Is) $*" >>"$LOG"; }
+
+# Read maintenanceWindow.{enabled,autoUpdate} from the app's config.
+# Fails closed: if the config can't be read, we do NOT patch.
+read_flag() {
+  python3 - "$CONFIG" "$1" <<'PY' 2>/dev/null || echo "false"
+import json, sys
+try:
+    with open(sys.argv[1]) as fh:
+        cfg = json.load(fh)
+    mw = (cfg.get("webSettings") or {}).get("maintenanceWindow") or {}
+    print("true" if mw.get(sys.argv[2]) else "false")
+except Exception:
+    print("false")
+PY
+}
+
+log "=== maintenance run requested ==="
+
+if [ ! -r "$CONFIG" ]; then
+  log "config not readable at $CONFIG - skipping (fail closed)"
+  exit 0
+fi
+
+if [ "$(read_flag enabled)" != "true" ]; then
+  log "maintenance window disabled in settings - skipping"
+  exit 0
+fi
+
+if [ "$(read_flag autoUpdate)" != "true" ]; then
+  log "auto-update disabled in settings - skipping"
+  exit 0
+fi
+
+log "maintenance enabled and auto-update on - starting OS update"
+sudo -n apt-get update -y >>"$LOG" 2>&1 || log "apt update failed"
+sudo -n apt-get upgrade -y >>"$LOG" 2>&1 || log "apt upgrade failed"
+log "=== done ==="
 EOF
 sudo chmod +x "$MAINT_SCRIPT"
 c_ok "Maintenance script created."
 
-# -- systemd timer for the maintenance window (default 03:00, adjustable in UI) ---
-# The web UI persists the desired time; this timer reads it at run time. We
-# install at the default time and the web 'Save schedules' can rewrite the timer
-# via a helper, but to keep things robust the timer simply runs daily at the
-# configured OnCalendar and the script no-ops quickly if nothing to do.
-c_info "Installing systemd timer for maintenance window..."
+# -- Privileged helper that reconciles the systemd timer with the UI settings -----
+# The web UI runs as the desktop user and cannot write /etc/systemd/system, so
+# this narrow helper is the only privileged path. It validates its own input and
+# touches nothing but the maintenance timer.
+MAINT_HELPER="$INSTALL_DIR/upv-set-maintenance.sh"
+c_info "Creating maintenance reconcile helper $MAINT_HELPER..."
+sudo tee "$MAINT_HELPER" >/dev/null <<'EOF'
+#!/usr/bin/env bash
+# Reconcile the maintenance timer with the app's stored settings.
+#   upv-set-maintenance.sh apply <enabled:true|false> <HH:MM>
+# Rewrites OnCalendar and enables/disables the timer accordingly.
+set -euo pipefail
+
+TIMER=/etc/systemd/system/upv-maintenance.timer
+ACTION="${1:-}"
+ENABLED="${2:-false}"
+TIME="${3:-03:00}"
+
+[ "$ACTION" = "apply" ] || { echo "usage: $0 apply <true|false> <HH:MM>" >&2; exit 2; }
+
+# Strict validation - this string is written into a unit file.
+if ! printf '%s' "$TIME" | grep -Eq '^([01][0-9]|2[0-3]):[0-5][0-9]$'; then
+  echo "invalid time: $TIME" >&2
+  exit 2
+fi
+case "$ENABLED" in
+  true|false) ;;
+  *) echo "invalid enabled flag: $ENABLED" >&2; exit 2 ;;
+esac
+
+cat >"$TIMER" <<UNIT
+[Unit]
+Description=Run UniFi Protect Viewer maintenance at the configured window
+
+[Timer]
+OnCalendar=*-*-* ${TIME}:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+systemctl daemon-reload
+if [ "$ENABLED" = "true" ]; then
+  systemctl enable --now upv-maintenance.timer >/dev/null 2>&1 || true
+  echo "maintenance timer enabled at ${TIME}"
+else
+  systemctl disable --now upv-maintenance.timer >/dev/null 2>&1 || true
+  echo "maintenance timer disabled"
+fi
+EOF
+sudo chmod 0755 "$MAINT_HELPER"
+sudo chown root:root "$MAINT_HELPER"
+c_ok "Maintenance reconcile helper created."
+
+# -- systemd timer for the maintenance window --------------------------------------
+# Installed DISABLED, matching the shipped default (maintenanceWindow.enabled =
+# false). The app reconciles this timer - OnCalendar and enabled state - via
+# upv-set-maintenance.sh whenever the settings are saved and once at startup, so
+# the web UI is the single source of truth. The maintenance script also re-checks
+# the settings at run time, so a drifted timer still cannot patch the box.
+c_info "Installing systemd timer for maintenance window (disabled by default)..."
 sudo tee /etc/systemd/system/upv-maintenance.service >/dev/null <<EOF
 [Unit]
 Description=UniFi Protect Viewer scheduled maintenance (OS updates)
@@ -279,11 +416,9 @@ Persistent=true
 WantedBy=timers.target
 EOF
 sudo systemctl daemon-reload
-sudo systemctl enable --now upv-maintenance.timer >/dev/null 2>&1 || true
-c_ok "Maintenance timer installed (default 03:00; adjust in the web Maintenance tab)."
-c_warn "Note: changing the maintenance time in the web UI updates the stored"
-c_warn "setting; to change WHEN the OS-update timer fires, edit the OnCalendar in"
-c_warn "/etc/systemd/system/upv-maintenance.timer and run: sudo systemctl daemon-reload"
+# Do NOT enable here. Enabling is the app's job, driven by the stored setting.
+sudo systemctl disable --now upv-maintenance.timer >/dev/null 2>&1 || true
+c_ok "Maintenance timer installed (disabled; enable it in the web Maintenance tab)."
 
 echo
 c_ok "Setup complete."

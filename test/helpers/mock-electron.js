@@ -62,6 +62,15 @@ const app = {
   relaunch: () => {},
   quit: () => {},
   exit: () => {},
+  // Single-instance guard. Defaults to "we got the lock" so the normal startup
+  // path runs; tests that exercise the duplicate-instance case flip
+  // app._singleInstanceLockAvailable to false before loading app.js.
+  _singleInstanceLockAvailable: true,
+  _singleInstanceLockCalls: 0,
+  requestSingleInstanceLock: () => {
+    app._singleInstanceLockCalls += 1;
+    return app._singleInstanceLockAvailable;
+  },
 };
 
 // ── BrowserWindow mock ────────────────────────────────────────────────────────
@@ -176,6 +185,18 @@ class BrowserWindow {
 
   isVisible() {
     return this._visible;
+  }
+
+  minimize() {
+    this._minimized = true;
+  }
+
+  restore() {
+    this._minimized = false;
+  }
+
+  isMinimized() {
+    return this._minimized === true;
   }
 
   isDestroyed() {
@@ -367,6 +388,8 @@ function resetElectronMocks() {
   app.relaunch = () => {};
   app.quit = () => {};
   app.exit = () => {};
+  app._singleInstanceLockAvailable = true;
+  app._singleInstanceLockCalls = 0;
 
   screen._displays = null;
 }

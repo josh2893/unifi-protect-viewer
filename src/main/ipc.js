@@ -9,14 +9,13 @@ const { ipcMain, BrowserWindow, shell, screen } = require('electron');
 const path = require('node:path');
 const store = require('./store');
 const { LOG_IPC_CHANNEL, LOG_SOURCE_WINDOW, LOG_SOURCE_APP } = require('./logger');
+const { restartApp } = require('./restart');
 
 // ── Handler implementations ───────────────────────────────────────────────────
 
 function onReset() {
   store.clearAll();
-  const { app } = require('electron');
-  app.relaunch();
-  app.quit();
+  restartApp({ reason: 'config reset', graceful: true });
 }
 
 function onRestart(event) {
@@ -26,9 +25,7 @@ function onRestart(event) {
   if (win && store.isInitialised()) {
     store.saveWindowBounds(win.getBounds());
   }
-  const { app } = require('electron');
-  app.relaunch();
-  app.exit(0);
+  restartApp({ reason: 'restart requested from config page' });
 }
 
 function onConfigSave(_event, config) {

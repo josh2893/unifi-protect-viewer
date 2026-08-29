@@ -61,6 +61,39 @@ const store = isPortable
     })
   : new Store();
 
+// ── File permissions ──────────────────────────────────────────────────────────
+// In non-portable mode the store is a plain JSON file that contains the NVR
+// username and password in clear text, plus the web-UI password hash. It was
+// being created world-readable (0666 observed in the field), so any local
+// account could read the camera credentials.
+//
+// electron-store writes atomically - temp file plus rename - which resets the
+// mode on every save, so a single chmod at startup is not enough. Re-assert it
+// after every write by wrapping the mutating methods.
+
+/** Best-effort: restrict the store file to the owner only. */
+function hardenStoreFile() {
+  try {
+    if (store.path && fs.existsSync(store.path)) {
+      fs.chmodSync(store.path, 0o600);
+    }
+  } catch (_) {
+    /* non-POSIX filesystem or permission quirk - not fatal */
+  }
+}
+
+for (const method of ['set', 'delete', 'clear', 'reset']) {
+  const original = store[method];
+  if (typeof original !== 'function') continue;
+  store[method] = function hardenedWrite(...args) {
+    const result = original.apply(this, args);
+    hardenStoreFile();
+    return result;
+  };
+}
+
+hardenStoreFile();
+
 // ── API ───────────────────────────────────────────────────────────────────────
 
 // ── Migration ─────────────────────────────────────────────────────────────────
@@ -262,8 +295,14 @@ function getWebSettings() {
   return {
     ...WEB_SETTINGS_DEFAULTS,
     ...stored,
-    scheduledRestart: { ...WEB_SETTINGS_DEFAULTS.scheduledRestart, ...(stored.scheduledRestart || {}) },
-    maintenanceWindow: { ...WEB_SETTINGS_DEFAULTS.maintenanceWindow, ...(stored.maintenanceWindow || {}) },
+    scheduledRestart: {
+      ...WEB_SETTINGS_DEFAULTS.scheduledRestart,
+      ...(stored.scheduledRestart || {}),
+    },
+    maintenanceWindow: {
+      ...WEB_SETTINGS_DEFAULTS.maintenanceWindow,
+      ...(stored.maintenanceWindow || {}),
+    },
     rememberTokens: Array.isArray(stored.rememberTokens) ? stored.rememberTokens : [],
   };
 }

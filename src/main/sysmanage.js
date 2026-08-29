@@ -22,7 +22,8 @@ const { spawn, execFile } = require('node:child_process');
 // Paths the launcher and installer agree on (see setup.sh).
 const INSTALL_DIR = process.env.UPV_INSTALL_DIR || '/opt/unifi-protect-viewer';
 const PAUSE_FLAG = '/tmp/upv-paused'; // launcher skips relaunch while this exists
-const APP_LOG = process.env.UPV_LOG_FILE || `${os.homedir()}/.config/unifi-protect-viewer/logs/app.log`;
+const APP_LOG =
+  process.env.UPV_LOG_FILE || `${os.homedir()}/.config/unifi-protect-viewer/logs/app.log`;
 const STAGING_DIR = '/tmp/upv-update-staging';
 const BACKUP_DIR = '/opt/upv-backup';
 
@@ -30,9 +31,14 @@ const BACKUP_DIR = '/opt/upv-backup';
 
 function run(cmd, args, { timeoutMs = 15000 } = {}) {
   return new Promise((resolve) => {
-    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
-      resolve({ ok: !err, stdout: String(stdout || ''), stderr: String(stderr || ''), err });
-    });
+    execFile(
+      cmd,
+      args,
+      { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        resolve({ ok: !err, stdout: String(stdout || ''), stderr: String(stderr || ''), err });
+      },
+    );
   });
 }
 
@@ -85,7 +91,13 @@ async function getTemperature() {
 async function getGpuInfo() {
   // No clean "GPU %" on a Pi. Report what's actually available: V3D clock and
   // throttling state. throttled=0x0 means healthy.
-  const out = { v3dClockMhz: null, throttled: null, throttledRaw: null, accel: null, flagsEnabled: null };
+  const out = {
+    v3dClockMhz: null,
+    throttled: null,
+    throttledRaw: null,
+    accel: null,
+    flagsEnabled: null,
+  };
   const clk = await run('vcgencmd', ['measure_clock', 'v3d'], { timeoutMs: 3000 });
   if (clk.ok) {
     const m = clk.stdout.match(/=(\d+)/);
@@ -147,7 +159,9 @@ async function getGpuInfo() {
         gpuRasterization: app.commandLine.hasSwitch('enable-gpu-rasterization'),
       };
     }
-  } catch (_) { /* ignore */ }
+  } catch (_) {
+    /* ignore */
+  }
   return out;
 }
 
@@ -273,12 +287,17 @@ async function pauseApp(logger) {
         );
       try {
         await win.webContents.loadURL(blackPage);
-        if (logger) logger.log('app', '[web] pause: navigated to black maintenance page (decoding stopped)');
+        if (logger)
+          logger.log('app', '[web] pause: navigated to black maintenance page (decoding stopped)');
       } catch (e) {
         if (logger) logger.log('app', `[web] pause: navigate failed: ${e.message}`);
       }
       // Best-effort hide too (harmless if the compositor ignores it).
-      try { win.hide(); } catch (_) { /* ignore */ }
+      try {
+        win.hide();
+      } catch (_) {
+        /* ignore */
+      }
     } else {
       if (logger) logger.log('app', '[web] pause: no window found');
     }
@@ -309,7 +328,11 @@ async function resumeApp(logger) {
       if (url) {
         const USER_AGENT =
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
-        try { await win.loadURL(url, { userAgent: USER_AGENT }); } catch (_) { /* ignore */ }
+        try {
+          await win.loadURL(url, { userAgent: USER_AGENT });
+        } catch (_) {
+          /* ignore */
+        }
       }
       if (logger) logger.log('app', '[web] resume: window shown and reloaded');
       return true;
@@ -408,15 +431,24 @@ function runStagedUpdate(zipPath, { onData, onDone }) {
           // The zip contains a top-level project dir; find it.
           let projRoot = STAGING_DIR;
           const entries = fs.readdirSync(STAGING_DIR);
-          if (entries.length === 1 && fs.statSync(path.join(STAGING_DIR, entries[0])).isDirectory()) {
+          if (
+            entries.length === 1 &&
+            fs.statSync(path.join(STAGING_DIR, entries[0])).isDirectory()
+          ) {
             projRoot = path.join(STAGING_DIR, entries[0]);
           }
           // Sanity check: must look like our project.
-          if (!fs.existsSync(path.join(projRoot, 'package.json')) ||
-              !fs.existsSync(path.join(projRoot, 'src', 'main', 'app.js'))) {
-            return fail('zip does not look like the unifi-protect-viewer project (missing package.json/src)');
+          if (
+            !fs.existsSync(path.join(projRoot, 'package.json')) ||
+            !fs.existsSync(path.join(projRoot, 'src', 'main', 'app.js'))
+          ) {
+            return fail(
+              'zip does not look like the unifi-protect-viewer project (missing package.json/src)',
+            );
           }
-          log(`=== Project root: ${projRoot} ===\n=== npm install (may take several minutes) ===\n`);
+          log(
+            `=== Project root: ${projRoot} ===\n=== npm install (may take several minutes) ===\n`,
+          );
           streamCommand('npm', ['install', '--no-audit', '--no-fund'], {
             cwd: projRoot,
             onData: log,
@@ -432,10 +464,13 @@ function runStagedUpdate(zipPath, { onData, onDone }) {
                   const buildsDir = path.join(projRoot, 'builds');
                   let built = null;
                   try {
-                    const dirs = fs.readdirSync(buildsDir).filter((d) =>
-                      d.startsWith('unifi-protect-viewer-linux-arm64'));
+                    const dirs = fs
+                      .readdirSync(buildsDir)
+                      .filter((d) => d.startsWith('unifi-protect-viewer-linux-arm64'));
                     if (dirs.length) built = path.join(buildsDir, dirs[0]);
-                  } catch (_) { /* none */ }
+                  } catch (_) {
+                    /* none */
+                  }
                   if (!built) return fail('build output not found');
                   const swapHelper = path.join(INSTALL_DIR, 'upv-swap-install.sh');
                   log(`\n=== Backing up current install to ${BACKUP_DIR} ===\n`);
@@ -455,7 +490,9 @@ function runStagedUpdate(zipPath, { onData, onDone }) {
                             });
                             return;
                           }
-                          log('\n=== Update complete. Restart the app to run the new version. ===\n');
+                          log(
+                            '\n=== Update complete. Restart the app to run the new version. ===\n',
+                          );
                           onDone && onDone(0);
                         },
                       });
@@ -471,6 +508,51 @@ function runStagedUpdate(zipPath, { onData, onDone }) {
   });
 }
 
+// ── Maintenance window reconciliation ───────────────────────────────────────────
+
+/**
+ * Push the stored maintenance-window setting into the systemd timer.
+ *
+ * The timer is system state; the setting is app state. Without this they drift,
+ * and a maintenance window switched OFF in the UI still ran apt-get upgrade
+ * every night. upv-set-maintenance.sh is a narrow root helper (see setup.sh)
+ * that only ever rewrites and enables/disables upv-maintenance.timer.
+ *
+ * Best-effort: on a non-systemd host, or where the sudoers rule is absent, this
+ * logs and returns false rather than throwing. The maintenance script re-checks
+ * the stored settings at run time, so a failure here is not a safety hole.
+ *
+ * @param {{enabled?: boolean, time?: string}} mw   maintenanceWindow settings
+ * @param {object} [logger]
+ * @returns {Promise<boolean>} true when the helper applied the change
+ */
+async function reconcileMaintenanceWindow(mw = {}, logger = null) {
+  const enabled = mw.enabled ? 'true' : 'false';
+  const time = /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(mw.time || '') ? mw.time : '03:00';
+  const helper = path.join(INSTALL_DIR, 'upv-set-maintenance.sh');
+
+  if (!fs.existsSync(helper)) {
+    if (logger) {
+      logger.log('app', `[maint] reconcile skipped - helper not installed at ${helper}`);
+    }
+    return false;
+  }
+
+  const res = await run('sudo', ['-n', helper, 'apply', enabled, time], { timeoutMs: 20000 });
+  if (logger) {
+    if (res.ok) {
+      logger.log('app', `[maint] timer reconciled: enabled=${enabled} time=${time}`);
+    } else {
+      const detail = (res.stderr || res.stdout || '').trim().split('\n')[0] || 'unknown error';
+      logger.log(
+        'app',
+        `[maint] timer reconcile FAILED (enabled=${enabled} time=${time}): ${detail}`,
+      );
+    }
+  }
+  return res.ok;
+}
+
 module.exports = {
   getStats,
   getLogs,
@@ -480,6 +562,7 @@ module.exports = {
   rebootSystem,
   runOsUpdate,
   runStagedUpdate,
+  reconcileMaintenanceWindow,
   streamCommand,
   PAUSE_FLAG,
   INSTALL_DIR,

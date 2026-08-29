@@ -36,6 +36,7 @@ const { randomUUID, randomBytes, scryptSync, timingSafeEqual } = crypto;
 
 const store = require('./store');
 const sysmanage = require('./sysmanage');
+const { restartApp } = require('./restart');
 
 // Web interface version, read from the WEBCONFIG_VERSION file at project root.
 let WEBCONFIG_VERSION = 'unknown';
@@ -360,7 +361,7 @@ let _lastScheduledFire = null; // 'YYYY-MM-DD HH:MM' to prevent double-fire
 function minutesBetween(hhmmA, hhmmB) {
   const [ah, am] = hhmmA.split(':').map(Number);
   const [bh, bm] = hhmmB.split(':').map(Number);
-  return Math.abs((ah * 60 + am) - (bh * 60 + bm));
+  return Math.abs(ah * 60 + am - (bh * 60 + bm));
 }
 
 function reconcileScheduledRestart(settings, logger) {
@@ -387,14 +388,15 @@ function reconcileScheduledRestart(settings, logger) {
     // Collision avoidance: skip if within 30 min of an enabled maintenance window.
     if (mw.enabled && minutesBetween(sched.time, mw.time) < 30) {
       if (logger) {
-        logger.log('app', `[web] scheduled restart skipped (too close to maintenance window ${mw.time})`);
+        logger.log(
+          'app',
+          `[web] scheduled restart skipped (too close to maintenance window ${mw.time})`,
+        );
       }
       return;
     }
     if (logger) logger.log('app', '[web] scheduled restart firing now');
-    const { app } = require('electron');
-    app.relaunch();
-    app.exit(0);
+    restartApp({ logger, reason: 'scheduled restart' });
   }, 60_000);
 }
 
@@ -464,7 +466,12 @@ async function handleLogin(req, res, logger) {
     );
   }
   if (logger) logger.log('app', `[web] login ok for user "${record.user}"`);
-  return sendJson(res, 200, { ok: true, mustChange: Boolean(record.mustChange) }, { 'Set-Cookie': cookies });
+  return sendJson(
+    res,
+    200,
+    { ok: true, mustChange: Boolean(record.mustChange) },
+    { 'Set-Cookie': cookies },
+  );
 }
 
 function handleLogout(req, res) {
@@ -518,7 +525,12 @@ async function handleApi(req, res, url, logger) {
   const record = store.getWebAuth();
 
   // Block everything except change-password/logout until the forced change is done.
-  if (record && record.mustChange && pathname !== '/api/change-password' && pathname !== '/api/logout') {
+  if (
+    record &&
+    record.mustChange &&
+    pathname !== '/api/change-password' &&
+    pathname !== '/api/logout'
+  ) {
     return sendJson(res, 423, { error: 'password change required', mustChange: true });
   }
 
@@ -637,23 +649,19 @@ async function handleApi(req, res, url, logger) {
         store.saveProfiles(profiles);
       }
     }
-    if (!ok) return sendJson(res, 200, { ok: false, quality: q, note: 'set attempted; live view may not have controls yet' });
+    if (!ok)
+      return sendJson(res, 200, {
+        ok: false,
+        quality: q,
+        note: 'set attempted; live view may not have controls yet',
+      });
     return sendJson(res, 200, { ok: true, quality: q });
   }
 
   if (req.method === 'POST' && pathname === '/api/restart') {
     sendJson(res, 200, { ok: true });
-    if (logger) logger.log('app', `[web] restart requested`);
-    const { app } = require('electron');
-    // When started by the auto-restart launcher loop, simply exiting causes a
-    // clean single respawn. Calling app.relaunch() as WELL would create a race
-    // (two instances). We detect the launcher via an env marker it sets; if
-    // present, exit only. Otherwise relaunch ourselves.
-    const underLauncher = process.env.UPV_UNDER_LAUNCHER === '1';
-    setTimeout(() => {
-      if (!underLauncher) app.relaunch();
-      app.exit(0);
-    }, 300);
+    // Delay briefly so the HTTP response flushes before the process exits.
+    restartApp({ logger, reason: 'web restart requested', delayMs: 300 });
     return;
   }
 
@@ -707,13 +715,15 @@ async function handleApi(req, res, url, logger) {
     if (payload.scheduledRestart) {
       patch.scheduledRestart = {
         enabled: Boolean(payload.scheduledRestart.enabled),
-        time: isValidTime(payload.scheduledRestart.time) ? payload.scheduledRestart.time : "04:00",
+        time: isValidTime(payload.scheduledRestart.time) ? payload.scheduledRestart.time : '04:00',
       };
     }
     if (payload.maintenanceWindow) {
       patch.maintenanceWindow = {
         enabled: Boolean(payload.maintenanceWindow.enabled),
-        time: isValidTime(payload.maintenanceWindow.time) ? payload.maintenanceWindow.time : "03:00",
+        time: isValidTime(payload.maintenanceWindow.time)
+          ? payload.maintenanceWindow.time
+          : '03:00',
         autoUpdate: Boolean(payload.maintenanceWindow.autoUpdate),
       };
     }
@@ -738,6 +748,14 @@ async function handleApi(req, res, url, logger) {
     }
     // Reconcile the scheduled-restart timer in-process.
     reconcileScheduledRestart(next, logger);
+    // Reconcile the OS-update systemd timer with the saved maintenance window.
+    // Fire-and-forget: the UI must not block on sudo, and the maintenance script
+    // re-checks these settings at run time regardless of the timer's state.
+    Promise.resolve(sysmanage.reconcileMaintenanceWindow(next.maintenanceWindow, logger)).catch(
+      (e) => {
+        if (logger) logger.log('app', `[maint] reconcile error: ${e && e.message}`);
+      },
+    );
     if (logger) logger.log('app', '[web] settings updated');
     return sendJson(res, 200, { ok: true, settings: next });
   }
@@ -818,7 +836,9 @@ async function handleApi(req, res, url, logger) {
       res.end();
       return;
     }
-    send('Starting staged update (build runs in a staging area; live install is only swapped on success)...\n');
+    send(
+      'Starting staged update (build runs in a staging area; live install is only swapped on success)...\n',
+    );
     sysmanage.runStagedUpdate(tmpZip, {
       onData: (chunk) => send(chunk),
       onDone: (code) => {
@@ -852,7 +872,15 @@ function startWebServer(opts = {}) {
 
   // Arm the scheduled-restart timer from persisted settings on startup.
   try {
-    reconcileScheduledRestart(store.getWebSettings(), logger);
+    const startupSettings = store.getWebSettings();
+    reconcileScheduledRestart(startupSettings, logger);
+    // Also re-assert the maintenance timer, so a drifted or externally-enabled
+    // timer is corrected on every app start rather than only on settings save.
+    Promise.resolve(
+      sysmanage.reconcileMaintenanceWindow(startupSettings.maintenanceWindow, logger),
+    ).catch((e) => {
+      if (logger) logger.log('app', `[maint] startup reconcile error: ${e && e.message}`);
+    });
   } catch (e) {
     if (logger) logger.log('app', `[web] schedule init error: ${e && e.message}`);
   }
@@ -904,11 +932,46 @@ function startWebServer(opts = {}) {
     }
   });
 
+  // Bind failures used to be logged once at the same level as any other socket
+  // error and then forgotten, leaving the app running with no web UI and no
+  // obvious reason why. EADDRINUSE in particular means something else already
+  // holds the port - historically a duplicate instance of this very app - so
+  // retry with backoff and say so loudly.
+  const MAX_BIND_ATTEMPTS = 10;
+  let bindAttempts = 0;
+  let bound = false;
+
   server.on('error', (e) => {
-    if (logger) logger.log('app', `[web] server error: ${e.message}`);
+    if (e && e.code === 'EADDRINUSE' && !bound) {
+      bindAttempts += 1;
+      if (bindAttempts >= MAX_BIND_ATTEMPTS) {
+        if (logger) {
+          logger.log(
+            'app',
+            `[web] FATAL: ${cfg.host}:${cfg.port} still in use after ${bindAttempts} attempts - ` +
+              `the remote config UI is NOT running. Another process (most likely a second ` +
+              `instance of this app) is holding the port.`,
+          );
+        }
+        return;
+      }
+      const delayMs = Math.min(30000, 1000 * 2 ** (bindAttempts - 1));
+      if (logger) {
+        logger.log(
+          'app',
+          `[web] ${cfg.host}:${cfg.port} in use - retry ${bindAttempts}/${MAX_BIND_ATTEMPTS} in ${delayMs}ms`,
+        );
+      }
+      setTimeout(() => {
+        if (!bound) server.listen(cfg.port, cfg.host);
+      }, delayMs);
+      return;
+    }
+    if (logger) logger.log('app', `[web] server error: ${e && e.message}`);
   });
 
   server.listen(cfg.port, cfg.host, () => {
+    bound = true;
     if (logger) {
       logger.log('app', `[web] remote config listening on http://${cfg.host}:${cfg.port}`);
     }

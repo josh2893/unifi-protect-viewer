@@ -13,11 +13,41 @@ const { createLogger, LOG_SOURCE_APP } = require('./logger');
 const { parseCliArgs } = require('./cli');
 const { startWebServer } = require('./webserver');
 
+// ── Single-instance guard ─────────────────────────────────────────────────────
+// Backstop to the restart guard in restart.js. Two live instances each decode
+// every camera stream, which saturates a Raspberry Pi's CPU, and only one of
+// them can bind the web-config port - so the second silently comes up without
+// a web UI. If another instance already holds the lock, refuse to start.
+//
+// This is deliberately evaluated before anything else: no window, no web
+// server, no logger. The launcher reaps strays before each spawn, so a lost
+// lock here means a genuine duplicate, not a transient race.
+if (!app.requestSingleInstanceLock()) {
+  // Logger isn't available this early; stderr is captured by the launcher.
+  process.stderr.write('[upv] another instance is already running - exiting\n');
+  app.exit(0);
+  // app.exit() terminates immediately under Electron, but return explicitly so
+  // that nothing below can run if it ever does not. Starting a window and a web
+  // server from a duplicate is precisely the failure this guard exists to stop.
+  return;
+}
+
+// If a second instance is attempted, surface the existing window instead.
+app.on('second-instance', () => {
+  const { BrowserWindow } = require('electron');
+  const win = BrowserWindow.getAllWindows()[0];
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+});
+
 // ── Certificate handling ──────────────────────────────────────────────────────
 // Unifi Protect commonly uses self-signed certificates, so we skip TLS errors.
 app.commandLine.appendSwitch('ignore-certificate-errors', 'true');
 
-// ── Hardware acceleration (best-effort) ───────────────────────────────────────
+// -- Hardware acceleration (best-effort) --------------------------------------
 // On constrained kiosks (e.g. Raspberry Pi) Chromium often decodes video on the
 // CPU, which saturates it when showing many camera streams. These switches ask
 // Chromium to use GPU rasterization and the VA-API / V4L2 video decoders. They
@@ -58,13 +88,6 @@ if (gpuFlagsEnabled()) {
 
 // ── Remove default menu (disables native F11 accelerator and menu bar) ────────
 Menu.setApplicationMenu(null);
-
-// ── Dev: hot-reload ───────────────────────────────────────────────────────────
-try {
-  require('electron-reloader')(module);
-} catch (_) {
-  /* not available in production */
-}
 
 // ── App lifecycle ─────────────────────────────────────────────────────────────
 

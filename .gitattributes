@@ -1,0 +1,40 @@
+# Normalise line endings.
+#
+# WHY THIS MATTERS: shell scripts with CRLF line endings fail on Linux with
+#   env: 'bash\r': No such file or directory
+# because the carriage return becomes part of the interpreter name in the
+# shebang. This has broken Pi deployments repeatedly. Forcing LF on scripts
+# means a checkout on Windows still produces Unix-correct files.
+
+* text=auto eol=lf
+
+# Always LF, never converted - these run on Linux.
+*.sh            text eol=lf
+*.py            text eol=lf
+*.yml           text eol=lf
+*.yaml          text eol=lf
+*.service       text eol=lf
+*.desktop       text eol=lf
+Makefile        text eol=lf
+
+# Source
+*.js            text eol=lf
+*.json          text eol=lf
+*.html          text eol=lf
+*.css           text eol=lf
+*.md            text eol=lf
+
+# Windows-only helpers may keep CRLF.
+*.bat           text eol=crlf
+*.cmd           text eol=crlf
+
+# Binary - never touch.
+*.png           binary
+*.jpg           binary
+*.jpeg          binary
+*.gif           binary
+*.ico           binary
+*.icns          binary
+*.zip           binary
+*.gz            binary
+*.asar          binary

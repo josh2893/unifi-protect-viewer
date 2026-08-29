@@ -55,6 +55,16 @@ const windowMock = {
   },
 };
 
+// Stub for the optional remote web-config server (src/main/webserver.js).
+// startWebServer() returns null when disabled, which is the default in tests.
+let startWebServerCalled = false;
+const webserverMock = {
+  startWebServer: () => {
+    startWebServerCalled = true;
+    return null;
+  },
+};
+
 const originalLoad = Module._load;
 
 function installMocks() {
@@ -62,6 +72,10 @@ function installMocks() {
     if (request === 'electron') return require('../helpers/mock-electron').electronMock;
     if (request === './ipc') return ipcMock;
     if (request === './window') return windowMock;
+    // app.js starts the optional web config server. Mock it so this test does
+    // not pull in webserver -> store -> electron-store (which needs a real
+    // Electron runtime).
+    if (request === './webserver') return webserverMock;
     if (request === 'electron-reloader') throw new Error('not available');
     return originalLoad.call(this, request, parent, isMain);
   };
@@ -137,13 +151,50 @@ describe('app.js – startup side effects', () => {
     );
   });
 
-  test('commandLine.appendSwitch is called exactly once', () => {
-    let callCount = 0;
-    require('../helpers/mock-electron').electronMock.app.commandLine.appendSwitch = () => {
-      callCount++;
+  test('commandLine.appendSwitch sets the certificate switch exactly once', () => {
+    // app.js appends the certificate switch plus (optionally) several GPU
+    // acceleration switches, so assert on the specific switch rather than a
+    // total count, which would break whenever a GPU flag is added or removed.
+    const calls = [];
+    require('../helpers/mock-electron').electronMock.app.commandLine.appendSwitch = (key, val) => {
+      calls.push({ key, val });
     };
     requireFreshApp();
-    assert.strictEqual(callCount, 1, 'appendSwitch must be called exactly once');
+    const certCalls = calls.filter((c) => c.key === 'ignore-certificate-errors');
+    assert.strictEqual(certCalls.length, 1, 'certificate switch must be set exactly once');
+  });
+
+  test('GPU acceleration switches respect the disable env var', () => {
+    const prev = process.env.UPV_DISABLE_GPU_FLAGS;
+    const prevFlag = process.env.UPV_GPU_FLAG_FILE;
+    process.env.UPV_GPU_FLAG_FILE = '/nonexistent/upv-gpu-flag-test';
+
+    // Enabled by default.
+    delete process.env.UPV_DISABLE_GPU_FLAGS;
+    let calls = [];
+    require('../helpers/mock-electron').electronMock.app.commandLine.appendSwitch = (k, v) =>
+      calls.push({ key: k, val: v });
+    requireFreshApp();
+    assert.ok(
+      calls.some((c) => c.key === 'enable-accelerated-video-decode'),
+      'video decode switch present by default',
+    );
+
+    // Disabled via env.
+    process.env.UPV_DISABLE_GPU_FLAGS = 'true';
+    calls = [];
+    require('../helpers/mock-electron').electronMock.app.commandLine.appendSwitch = (k, v) =>
+      calls.push({ key: k, val: v });
+    requireFreshApp();
+    assert.ok(
+      !calls.some((c) => c.key === 'enable-accelerated-video-decode'),
+      'video decode switch absent when disabled',
+    );
+
+    if (prev === undefined) delete process.env.UPV_DISABLE_GPU_FLAGS;
+    else process.env.UPV_DISABLE_GPU_FLAGS = prev;
+    if (prevFlag === undefined) delete process.env.UPV_GPU_FLAG_FILE;
+    else process.env.UPV_GPU_FLAG_FILE = prevFlag;
   });
 
   test('appendSwitch: value is exactly "true"', () => {
@@ -164,9 +215,6 @@ describe('app.js – startup side effects', () => {
     assert.strictEqual(lastArg, null, 'Menu.setApplicationMenu must be called with null');
   });
 
-  test('electron-reloader failure is silently ignored (no throw)', () => {
-    assert.doesNotThrow(() => requireFreshApp());
-  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

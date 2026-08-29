@@ -112,6 +112,11 @@ describe('store.js – module boundary contract', () => {
       'setActiveProfileId',
       'setStartupProfileId',
       'setStartupSettings',
+      // Web management layer additions.
+      'getWebAuth',
+      'setWebAuth',
+      'getWebSettings',
+      'setWebSettings',
     ].sort();
     assert.deepStrictEqual(Object.keys(store).sort(), expectedExports);
   });

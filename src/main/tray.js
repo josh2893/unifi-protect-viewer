@@ -8,6 +8,7 @@
 const { Tray, Menu, nativeImage, app } = require('electron');
 const path = require('node:path');
 const store = require('./store');
+const { restartApp } = require('./restart');
 
 const ICON_PATH = path.join(__dirname, '../img/128.png');
 const USER_AGENT =
@@ -40,8 +41,7 @@ function openConfigPage(win) {
 }
 
 function restart() {
-  app.relaunch();
-  app.quit();
+  restartApp({ reason: 'tray restart', graceful: true });
 }
 
 function resetAndRestart() {

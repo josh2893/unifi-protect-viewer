@@ -22,8 +22,28 @@ const { spawn, execFile } = require('node:child_process');
 // Paths the launcher and installer agree on (see setup.sh).
 const INSTALL_DIR = process.env.UPV_INSTALL_DIR || '/opt/unifi-protect-viewer';
 const PAUSE_FLAG = '/tmp/upv-paused'; // launcher skips relaunch while this exists
-const APP_LOG =
-  process.env.UPV_LOG_FILE || `${os.homedir()}/.config/unifi-protect-viewer/logs/app.log`;
+// The app log path must match what logger.js actually writes. It previously
+// pointed at ".../logs/app.log" while logger.js writes "<userData>/upv.log" -
+// a different filename in a different directory - so the web interface's Logs
+// tab could only ever report "App log not found". Derive it from the same
+// source instead of maintaining a second, drifting copy of the path.
+const { LOG_FILE_NAME } = require('./logger');
+
+function resolveAppLog() {
+  if (process.env.UPV_LOG_FILE) return process.env.UPV_LOG_FILE;
+  try {
+    // userData is the authoritative location; only available inside Electron.
+    const { app } = require('electron');
+    if (app && typeof app.getPath === 'function') {
+      return path.join(app.getPath('userData'), LOG_FILE_NAME);
+    }
+  } catch (_) {
+    /* not running under Electron (tests) - fall through */
+  }
+  return path.join(os.homedir(), '.config', 'unifi-protect-viewer', LOG_FILE_NAME);
+}
+
+const APP_LOG = resolveAppLog();
 const STAGING_DIR = '/tmp/upv-update-staging';
 const BACKUP_DIR = '/opt/upv-backup';
 

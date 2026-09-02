@@ -36,6 +36,7 @@ const { randomUUID, randomBytes, scryptSync, timingSafeEqual } = crypto;
 
 const store = require('./store');
 const sysmanage = require('./sysmanage');
+const tilesApi = require('./tiles');
 const { restartApp } = require('./restart');
 
 // Web interface version, read from the WEBCONFIG_VERSION file at project root.
@@ -658,6 +659,73 @@ async function handleApi(req, res, url, logger) {
     return sendJson(res, 200, { ok: true, quality: q });
   }
 
+  // ── Per-tile controls ──
+  // Some cameras (G6 Entry doorbells) render a tile with several streams and
+  // offer a camera-mode selector plus a picture-fit toggle. Those controls are
+  // hover-activated, so on a mouseless kiosk they are unreachable - these
+  // endpoints drive them remotely. See src/main/tiles.js for the mechanics.
+
+  if (req.method === 'GET' && pathname === '/api/tiles') {
+    const r = await tilesApi.listTiles(logger);
+    if (!r.ok) return sendJson(res, 200, { ok: false, error: r.error, tiles: [] });
+    return sendJson(res, 200, { ok: true, tiles: r.result });
+  }
+
+  if (req.method === 'GET' && pathname === '/api/tiles/measure') {
+    const ms = Number(url.searchParams.get('ms')) || 5000;
+    const r = await tilesApi.measureStreams(ms, logger);
+    if (!r.ok) return sendJson(res, 200, { ok: false, error: r.error });
+    return sendJson(res, 200, { ok: true, ...r.result });
+  }
+
+  if (req.method === 'GET' && pathname === '/api/tiles/inspect') {
+    const r = await tilesApi.inspectTiles(logger);
+    if (!r.ok) return sendJson(res, 200, { ok: false, error: r.error });
+    return sendJson(res, 200, { ok: true, ...r.result });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/tiles/mode') {
+    let payload;
+    try {
+      payload = JSON.parse(await readBody(req));
+    } catch (_) {
+      return sendJson(res, 400, { error: 'invalid JSON' });
+    }
+    const tile = Number(payload && payload.tileIndex);
+    const mode = Number(payload && payload.modeIndex);
+    if (!Number.isInteger(tile) || tile < 0)
+      return sendJson(res, 400, { error: 'tileIndex required' });
+    if (!Number.isInteger(mode) || mode < 0)
+      return sendJson(res, 400, { error: 'modeIndex required' });
+    const r = await tilesApi.setTileMode(tile, mode, logger);
+    if (!r.ok) return sendJson(res, 200, { ok: false, error: r.error });
+    return sendJson(res, 200, { ok: true, ...r.result });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/tiles/aspect') {
+    let payload;
+    try {
+      payload = JSON.parse(await readBody(req));
+    } catch (_) {
+      return sendJson(res, 400, { error: 'invalid JSON' });
+    }
+    const tile = Number(payload && payload.tileIndex);
+    if (!Number.isInteger(tile) || tile < 0)
+      return sendJson(res, 400, { error: 'tileIndex required' });
+    const btn = Number.isInteger(Number(payload && payload.buttonIndex))
+      ? Number(payload.buttonIndex)
+      : 0;
+    const r = await tilesApi.toggleTileAspect(tile, btn, logger);
+    if (!r.ok) return sendJson(res, 200, { ok: false, error: r.error });
+    return sendJson(res, 200, { ok: true, ...r.result });
+  }
+
+  if (req.method === 'GET' && pathname === '/api/tiles/idle-stats') {
+    const r = await tilesApi.idlePauseStats(logger);
+    if (!r.ok) return sendJson(res, 200, { ok: false, error: r.error });
+    return sendJson(res, 200, { ok: true, ...r.result });
+  }
+
   if (req.method === 'POST' && pathname === '/api/restart') {
     sendJson(res, 200, { ok: true });
     // Delay briefly so the HTTP response flushes before the process exits.
@@ -712,6 +780,7 @@ async function handleApi(req, res, url, logger) {
     }
     const patch = {};
     if ('gpuEnabled' in payload) patch.gpuEnabled = Boolean(payload.gpuEnabled);
+    if ('pauseIdleStreams' in payload) patch.pauseIdleStreams = Boolean(payload.pauseIdleStreams);
     if (payload.scheduledRestart) {
       patch.scheduledRestart = {
         enabled: Boolean(payload.scheduledRestart.enabled),
@@ -756,6 +825,11 @@ async function handleApi(req, res, url, logger) {
         if (logger) logger.log('app', `[maint] reconcile error: ${e && e.message}`);
       },
     );
+    // Apply the idle-stream setting to the live page immediately, so the
+    // toggle takes effect without waiting for a reload.
+    if ('pauseIdleStreams' in payload) {
+      Promise.resolve(tilesApi.setIdlePause(next.pauseIdleStreams, logger)).catch(() => {});
+    }
     if (logger) logger.log('app', '[web] settings updated');
     return sendJson(res, 200, { ok: true, settings: next });
   }
@@ -1038,7 +1112,12 @@ const PAGE_HTML = `<!doctype html>
   .btn.danger:hover { background:rgba(224,82,96,.12); }
   .btn.warn { background:transparent; border:1px solid var(--warn); color:var(--warn); }
   .btn.small { padding:6px 10px; font-size:13px; }
-  .btn:disabled { opacity:.5; cursor:default; }
+  /* Disabled buttons read as genuinely unavailable, not just faded: no accent
+     colour, no hover response. Used for Start/Stop, which are mutually
+     exclusive depending on whether the app is running. */
+  .btn:disabled,
+  .btn:disabled:hover { opacity:.45; cursor:not-allowed; filter:grayscale(1);
+    background:var(--panel-2); border:1px solid var(--border); color:var(--muted); }
   .profile-head { display:flex; align-items:center; gap:10px; margin-bottom:12px; }
   .profile-head .badge { font-size:11px; padding:2px 8px; border-radius:20px;
     background:var(--accent); color:#fff; }
@@ -1123,6 +1202,7 @@ const PAGE_HTML = `<!doctype html>
 <nav class="tabs hidden" id="tabs">
   <button data-tab="profiles" class="active">Profiles</button>
   <button data-tab="stats">System Stats</button>
+  <button data-tab="tiles">Tiles</button>
   <button data-tab="control">Control</button>
   <button data-tab="logs">Logs</button>
   <button data-tab="maintenance">Maintenance</button>
@@ -1166,6 +1246,60 @@ const PAGE_HTML = `<!doctype html>
         </select>
         <button class="btn" id="liveQualityBtn">Apply quality now</button>
       </div>
+    </div>
+  </section>
+
+  <!-- TILES TAB -->
+  <section data-pane="tiles" class="hidden">
+    <div class="card">
+      <h2>Idle Stream Pausing</h2>
+      <p class="muted" style="margin:6px 0 12px">
+        Some Protect tiles keep decoding a camera that is rendered into a zero-pixel
+        box &mdash; invisible, but still costing CPU. On a G6 Entry doorbell this was
+        measured at 24 megapixels/sec (28% of the whole dashboard) for a stream showing
+        nothing. Neither the quality setting nor the camera-mode buttons stop it.
+        This pauses any stream that renders no pixels, and resumes it the moment it
+        has a size again.
+      </p>
+      <label style="display:flex;align-items:center;gap:8px">
+        <input type="checkbox" id="idlePauseEnabled" />
+        <span>Pause streams that render nothing</span>
+      </label>
+      <div class="muted" id="idleStats" style="margin-top:8px">&mdash;</div>
+    </div>
+
+    <div class="card">
+      <h2>Stream Cost</h2>
+      <p class="muted" style="margin:6px 0 12px">
+        Measures real decode work per stream. Megapixels per <em>second</em>, not per
+        frame &mdash; streams run at very different frame rates and per-second is what
+        costs CPU.
+      </p>
+      <button class="btn" id="measureBtn">Measure for 5 seconds</button>
+      <div id="measureOut" style="margin-top:12px"></div>
+    </div>
+
+    <div class="card">
+      <h2>Tiles</h2>
+      <p class="muted" style="margin:6px 0 12px">
+        Camera mode and picture-fit controls for each tile. These are normally only
+        reachable by hovering a tile with a mouse, which a kiosk does not have.
+      </p>
+      <button class="btn secondary" id="tilesRefreshBtn">Refresh</button>
+      <div id="tilesOut" style="margin-top:12px"></div>
+    </div>
+
+    <div class="card">
+      <h2>Page Inspector</h2>
+      <p class="muted" style="margin:6px 0 12px">
+        Dumps the live tile and button structure. Protect's class names carry build
+        hashes and change between releases; if the controls above stop working, run
+        this to see the current markup rather than guessing.
+      </p>
+      <button class="btn secondary" id="inspectBtn">Inspect page</button>
+      <pre id="inspectOut" style="margin-top:12px;max-height:340px;overflow:auto;
+        background:var(--panel-2);border:1px solid var(--border);border-radius:8px;
+        padding:10px;font-size:12px;white-space:pre-wrap"></pre>
     </div>
   </section>
 
@@ -1292,6 +1426,14 @@ const PAGE_HTML = `<!doctype html>
         <button class="btn" id="updateBtn">Upload &amp; update</button>
       </div>
       <pre class="log hidden" id="updateOut"></pre>
+      <!-- Shown only once a build has succeeded: the new version is staged and
+           swapped, but the running process still holds the old code, so a
+           restart is the required next step. Offering it here saves hunting
+           for it on the Control tab. -->
+      <div class="row hidden" id="updateDone" style="margin-top:12px;align-items:center;gap:10px">
+        <span style="color:var(--ok, #7bd88f)">Update installed. Restart the app to run it.</span>
+        <button class="btn" id="updateRestartBtn">Restart app now</button>
+      </div>
     </div>
   </section>
 
@@ -1365,6 +1507,10 @@ const PAGE_HTML = `<!doctype html>
     if (logTimer) { clearInterval(logTimer); logTimer = null; }
     if (tab === 'stats') { refreshStats(); statsTimer = setInterval(refreshStats, 2000); }
     if (tab === 'logs') { refreshLogs(); }
+    if (tab === 'tiles') { refreshTiles(); refreshIdleStats(); }
+    // The app may have been stopped or started from elsewhere since this page
+    // loaded, so re-read it rather than trusting the state from page load.
+    if (tab === 'control') { refreshRunState(); }
   }
 
   // ── Profiles ──
@@ -1501,13 +1647,47 @@ const PAGE_HTML = `<!doctype html>
     // settings
     const st = state.settings || {};
     $('gpuEnabled').checked = st.gpuEnabled !== false;
+    if ($('idlePauseEnabled')) $('idlePauseEnabled').checked = st.pauseIdleStreams !== false;
     if (st.scheduledRestart) { $('srEnabled').checked = !!st.scheduledRestart.enabled; $('srTime').value = st.scheduledRestart.time || '04:00'; }
     if (st.maintenanceWindow) { $('mwEnabled').checked = !!st.maintenanceWindow.enabled; $('mwTime').value = st.maintenanceWindow.time || '03:00'; $('mwAuto').checked = !!st.maintenanceWindow.autoUpdate; }
     // version + pause
     $('verBadge').textContent = 'v' + (state.version || '?');
     $('aboutVer').textContent = state.version || '?';
     $('pauseBadge').classList.toggle('hidden', !state.paused);
+    applyRunState(state.paused);
     show('app');
+  }
+
+  // Stop and Start are mutually exclusive: only one is ever actionable. Showing
+  // "Start app" in accent blue while the app is already running invited a click
+  // that could do nothing, so the unavailable one is greyed out instead.
+  function applyRunState(paused) {
+    const running = !paused;
+    if ($('resumeBtn')) {
+      $('resumeBtn').disabled = running;
+      $('resumeBtn').title = running ? 'The app is already running' : 'Start the app';
+    }
+    if ($('pauseBtn')) {
+      $('pauseBtn').disabled = paused;
+      $('pauseBtn').title = paused ? 'The app is already stopped' : 'Stop the app for maintenance';
+    }
+    if ($('restartBtn')) {
+      $('restartBtn').disabled = paused;
+      $('restartBtn').title = paused ? 'Start the app first' : 'Restart the app now';
+    }
+  }
+
+  // Re-read the live pause state; the app may have been stopped or started
+  // from elsewhere (tray, SSH, a previous browser session).
+  async function refreshRunState() {
+    try {
+      const d = await api('GET', '/api/app-state');
+      state.paused = !!d.paused;
+      $('pauseBadge').classList.toggle('hidden', !state.paused);
+      applyRunState(state.paused);
+    } catch (_) {
+      /* leave the last known state in place */
+    }
   }
 
   // ── Auth handlers ──
@@ -1553,13 +1733,114 @@ const PAGE_HTML = `<!doctype html>
     } catch (e) { toast('Quality failed: ' + e.message, 'err'); }
   });
 
+  // ── Tiles handlers ──
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+  async function refreshIdleStats() {
+    if (!$('idleStats')) return;
+    try {
+      const d = await api('GET', '/api/tiles/idle-stats');
+      if (!d.ok) { $('idleStats').textContent = d.error || 'unavailable'; return; }
+      const s = d.stats || {};
+      $('idleStats').textContent =
+        'Watcher ' + (s.watching ? 'running' : 'stopped') +
+        ' — paused ' + (s.paused || 0) + ', resumed ' + (s.resumed || 0) +
+        (s.gaveUp ? ', gave up on ' + s.gaveUp : '');
+    } catch (e) { $('idleStats').textContent = 'unavailable'; }
+  }
+
+  if ($('idlePauseEnabled')) $('idlePauseEnabled').addEventListener('change', async (e) => {
+    try {
+      await api('PATCH', '/api/settings', { pauseIdleStreams: e.target.checked });
+      toast(e.target.checked ? 'Idle stream pausing on' : 'Idle stream pausing off', 'ok');
+      setTimeout(refreshIdleStats, 500);
+    } catch (err) { toast('Failed: ' + err.message, 'err'); }
+  });
+
+  if ($('measureBtn')) $('measureBtn').addEventListener('click', async () => {
+    $('measureBtn').disabled = true;
+    $('measureOut').innerHTML = '<span class="muted">Sampling for 5 seconds…</span>';
+    try {
+      const d = await api('GET', '/api/tiles/measure?ms=5000');
+      if (!d.ok) { $('measureOut').innerHTML = '<span class="muted">' + esc(d.error) + '</span>'; return; }
+      const rows = (d.rows || []).map((r) =>
+        '<tr><td>' + esc(r.native) + '</td><td>' + esc(r.box) + '</td><td>' + r.fps +
+        '</td><td><b>' + r.mpPerSec + '</b></td><td>' +
+        (r.paused ? '<span style="color:#7bd88f">paused</span>'
+          : r.hidden ? '<span style="color:#ff6b6b">hidden, decoding</span>' : 'visible') +
+        '</td></tr>').join('');
+      $('measureOut').innerHTML =
+        '<div style="margin-bottom:8px">Total <b>' + d.totalMpPerSec + '</b> MP/sec' +
+        (d.wastedMpPerSec ? ' — <span style="color:#ff6b6b"><b>' + d.wastedMpPerSec +
+          '</b> MP/sec (' + d.wastedPercent + '%) decoded but never shown</span>' : '') + '</div>' +
+        '<table style="width:100%;border-collapse:collapse;font-size:13px">' +
+        '<tr class="muted"><th align="left">Stream</th><th align="left">Rendered</th>' +
+        '<th align="left">fps</th><th align="left">MP/sec</th><th align="left">State</th></tr>' +
+        rows + '</table>';
+    } catch (e) { $('measureOut').innerHTML = '<span class="muted">' + esc(e.message) + '</span>'; }
+    finally { $('measureBtn').disabled = false; }
+  });
+
+  async function refreshTiles() {
+    if (!$('tilesOut')) return;
+    $('tilesOut').innerHTML = '<span class="muted">Loading…</span>';
+    try {
+      const d = await api('GET', '/api/tiles');
+      if (!d.ok) { $('tilesOut').innerHTML = '<span class="muted">' + esc(d.error) + '</span>'; return; }
+      if (!d.tiles.length) { $('tilesOut').innerHTML = '<span class="muted">No tiles found — is the live view loaded?</span>'; return; }
+      $('tilesOut').innerHTML = d.tiles.map((t) => {
+        const streams = t.streams.map((s) =>
+          '<div class="muted" style="font-size:12px">' + esc(s.native) + ' in ' + esc(s.box) +
+          (s.paused ? ' — <span style="color:#7bd88f">paused</span>'
+            : s.hidden ? ' — <span style="color:#ff6b6b">hidden, still decoding</span>' : '') +
+          '</div>').join('');
+        const modes = t.modeCount
+          ? '<div style="margin-top:6px">' + Array.from({ length: t.modeCount }, (_, i) =>
+              '<button class="btn secondary tile-mode" data-tile="' + t.index + '" data-mode="' + i +
+              '" style="margin-right:6px">Mode ' + (i + 1) + '</button>').join('') + '</div>'
+          : '<div class="muted" style="font-size:12px;margin-top:6px">No camera modes</div>';
+        const aspect = t.toolbarCount
+          ? '<button class="btn secondary tile-aspect" data-tile="' + t.index + '">Toggle fit</button>'
+          : '';
+        return '<div class="profile" style="margin-bottom:10px"><b>' + esc(t.name) + '</b>' +
+          streams + modes + '<div style="margin-top:6px">' + aspect + '</div></div>';
+      }).join('');
+      document.querySelectorAll('.tile-mode').forEach((b) => b.addEventListener('click', async () => {
+        try {
+          const d2 = await api('POST', '/api/tiles/mode',
+            { tileIndex: +b.dataset.tile, modeIndex: +b.dataset.mode });
+          toast(d2.ok ? 'Mode applied' : ('Failed: ' + (d2.error || '')), d2.ok ? 'ok' : 'err');
+          setTimeout(refreshTiles, 1200);
+        } catch (e) { toast('Failed: ' + e.message, 'err'); }
+      }));
+      document.querySelectorAll('.tile-aspect').forEach((b) => b.addEventListener('click', async () => {
+        try {
+          const d2 = await api('POST', '/api/tiles/aspect', { tileIndex: +b.dataset.tile });
+          toast(d2.ok ? 'Fit toggled' : ('Failed: ' + (d2.error || '')), d2.ok ? 'ok' : 'err');
+          setTimeout(refreshTiles, 1200);
+        } catch (e) { toast('Failed: ' + e.message, 'err'); }
+      }));
+    } catch (e) { $('tilesOut').innerHTML = '<span class="muted">' + esc(e.message) + '</span>'; }
+  }
+
+  if ($('tilesRefreshBtn')) $('tilesRefreshBtn').addEventListener('click', refreshTiles);
+
+  if ($('inspectBtn')) $('inspectBtn').addEventListener('click', async () => {
+    $('inspectOut').textContent = 'Inspecting…';
+    try {
+      const d = await api('GET', '/api/tiles/inspect');
+      $('inspectOut').textContent = JSON.stringify(d, null, 2);
+    } catch (e) { $('inspectOut').textContent = 'Failed: ' + e.message; }
+  });
+
   // ── Control handlers ──
   $('restartBtn').addEventListener('click', async () => { if (!confirm('Restart the viewer app now?')) return;
     try { await api('POST', '/api/restart'); toast('Restarting…', 'ok'); } catch (e) { toast('Restart failed: ' + e.message, 'err'); } });
   $('pauseBtn').addEventListener('click', async () => { if (!confirm('Stop the app? It will NOT restart until you press Start.')) return;
-    try { await api('POST', '/api/pause'); toast('App stopping; auto-restart disabled', 'ok'); $('pauseBadge').classList.remove('hidden'); } catch (e) { toast('Stop failed: ' + e.message, 'err'); } });
+    try { await api('POST', '/api/pause'); toast('App stopping; auto-restart disabled', 'ok'); state.paused = true; $('pauseBadge').classList.remove('hidden'); applyRunState(true); } catch (e) { toast('Stop failed: ' + e.message, 'err'); } });
   $('resumeBtn').addEventListener('click', async () => {
-    try { await api('POST', '/api/resume'); toast('App starting…', 'ok'); $('pauseBadge').classList.add('hidden'); } catch (e) { toast('Start failed: ' + e.message, 'err'); } });
+    try { await api('POST', '/api/resume'); toast('App starting…', 'ok'); state.paused = false; $('pauseBadge').classList.add('hidden'); applyRunState(false); } catch (e) { toast('Start failed: ' + e.message, 'err'); } });
   $('rebootBtn').addEventListener('click', async () => { if (!confirm('Reboot the whole Raspberry Pi now?')) return;
     try { await api('POST', '/api/reboot'); toast('Rebooting Pi… (this page will disconnect)', 'ok'); } catch (e) { toast('Reboot failed: ' + e.message, 'err'); } });
   $('revealUiBtn').addEventListener('click', async () => {
@@ -1595,14 +1876,29 @@ const PAGE_HTML = `<!doctype html>
     if (!f) { toast('Choose a zip file first', 'err'); return; }
     if (!confirm('Upload and update from "' + f.name + '"? The app will be rebuilt; this takes several minutes.')) return;
     $('updateBtn').disabled = true;
+    $('updateDone').classList.add('hidden');
     try {
       $('updateOut').classList.remove('hidden'); $('updateOut').textContent = 'Uploading ' + f.name + '…\\n';
       const res = await fetch('/api/update-upload', { method:'POST', headers:{'Content-Type':'application/zip'}, body: f, credentials:'same-origin' });
       const d = await res.json();
       if (!res.ok || !d.ok) throw new Error(d.error || 'upload failed');
       $('updateOut').textContent += 'Uploaded ' + d.bytes + ' bytes. Building…\\n';
-      streamSSE('/api/update-stream', $('updateOut'), (code) => { $('updateBtn').disabled = false; toast(code===0?'Update built successfully — restart to apply':'Update failed (see log)', code===0?'ok':'err'); });
+      streamSSE('/api/update-stream', $('updateOut'), (code) => {
+        $('updateBtn').disabled = false;
+        // Only offer the restart when the build actually swapped a new version in.
+        $('updateDone').classList.toggle('hidden', code !== 0);
+        toast(code===0?'Update built successfully — restart to apply':'Update failed (see log)', code===0?'ok':'err');
+      });
     } catch (e) { $('updateBtn').disabled = false; toast('Update failed: ' + e.message, 'err'); }
+  });
+
+  $('updateRestartBtn').addEventListener('click', async () => {
+    if (!confirm('Restart the viewer app now to run the new version?')) return;
+    try {
+      await api('POST', '/api/restart');
+      toast('Restarting… this page will reconnect shortly', 'ok');
+      $('updateRestartBtn').disabled = true;
+    } catch (e) { toast('Restart failed: ' + e.message, 'err'); }
   });
 
   // ── Settings handlers ──

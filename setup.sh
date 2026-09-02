@@ -21,6 +21,34 @@
 #
 set -euo pipefail
 
+# -- Modes -----------------------------------------------------------------------
+# --system-only   Skip Node, prerequisites, npm install, the build and the /opt
+#                 app install. Refresh ONLY the system-side files: the launcher,
+#                 the maintenance script and its reconcile helper, the sudoers
+#                 rule, the autostart entry and the systemd timer.
+#
+#                 Use this after updating the app through the web interface's
+#                 "Update Web Interface (from zip)" function. That path rebuilds
+#                 and swaps the Electron app, but it copies only the build output
+#                 into /opt - so the launcher and maintenance files, which this
+#                 script generates, are left at their old versions.
+#
+#                 Takes seconds instead of the 20-40 minutes a full run needs on
+#                 a Pi, because nothing is compiled.
+SYSTEM_ONLY=0
+for arg in "$@"; do
+  case "$arg" in
+    --system-only) SYSTEM_ONLY=1 ;;
+    -h|--help)
+      echo "Usage: ./setup.sh [--system-only]"
+      echo "  (no args)       full install: Node, build, app, and system files"
+      echo "  --system-only   refresh only launcher/maintenance/sudoers/timer"
+      exit 0
+      ;;
+    *) echo "Unknown option: $arg (try --help)" >&2; exit 2 ;;
+  esac
+done
+
 # -- Configuration (override by exporting before running) ------------------------
 WEB_PORT="${UPV_WEB_PORT:-8088}"
 WEB_HOST="${UPV_WEB_HOST:-0.0.0.0}"
@@ -45,7 +73,27 @@ if [[ "$RUN_UID" -eq 0 ]]; then
   exit 1
 fi
 
+if [[ "$SYSTEM_ONLY" -eq 1 ]]; then
+  c_info "System-only mode: skipping Node, prerequisites, build and app install."
+  if [[ ! -d "$INSTALL_DIR" ]]; then
+    c_err "$INSTALL_DIR does not exist - run a full ./setup.sh first."
+    exit 1
+  fi
+  # The launcher and swap helper are named after the installed executable.
+  EXE_NAME="unifi-protect-viewer"
+  if [[ ! -x "$INSTALL_DIR/$EXE_NAME" ]]; then
+    EXE_NAME="$(find "$INSTALL_DIR" -maxdepth 1 -type f -executable -printf '%f\n' \
+      | grep -v '\.sh$' | head -n1 || true)"
+  fi
+  if [[ -z "${EXE_NAME:-}" ]]; then
+    c_err "Could not find the installed executable in $INSTALL_DIR."
+    exit 1
+  fi
+  c_ok "Using existing install: $INSTALL_DIR/$EXE_NAME"
+fi
+
 # -- 1. Node.js ------------------------------------------------------------------
+if [[ "$SYSTEM_ONLY" -eq 0 ]]; then
 need_node=1
 if command -v node >/dev/null 2>&1; then
   major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
@@ -110,6 +158,11 @@ sudo mkdir -p "$INSTALL_DIR"
 sudo cp -a "$BUILD_PATH"/. "$INSTALL_DIR"/
 sudo chmod +x "$INSTALL_DIR/$EXE_NAME"
 c_ok "Installed."
+
+fi  # end of SYSTEM_ONLY==0 block (Node, prerequisites, build, /opt install)
+
+# ── From here down: system-side files. These always run, including in
+# ── --system-only mode, because the in-app updater does not refresh them.
 
 # -- 5. Environment file ---------------------------------------------------------
 c_info "Writing environment file $ENV_FILE..."
@@ -235,16 +288,67 @@ sudo tee "$SWAP_HELPER" >/dev/null <<EOF
 #!/usr/bin/env bash
 # Privileged install swap for staged self-update. Args:
 #   backup            -> copy current install to /opt/upv-backup
-#   install <srcdir>  -> copy <srcdir>/. over the install dir
+#   install <srcdir>  -> replace the install dir with <srcdir> (via rename)
 #   rollback          -> restore /opt/upv-backup over the install dir
 # Only operates on the fixed INSTALL_DIR and backup paths.
+#
+# WHY THIS USES rename() AND NOT "cp OVER THE TOP"
+# -----------------------------------------------
+# The app being updated is running from \$INSTALL_DIR, and the web interface
+# driving the update is served BY that running app. Copying over a running
+# executable fails with ETXTBSY:
+#
+#   cp: cannot create regular file '/opt/unifi-protect-viewer/./unifi-protect-viewer':
+#       Text file busy
+#
+# Worse, GNU cp continues past that error, so the old approach left a mixed
+# install - new resources beside the old binary - and the rollback hit exactly
+# the same wall on exactly the same file.
+#
+# rename() has no such restriction. We build the new tree alongside, then swap
+# directories. The running process keeps its open inode and carries on happily
+# from the renamed-away directory until it is restarted.
 set -euo pipefail
 INSTALL_DIR="${INSTALL_DIR}"
 BACKUP_DIR="/opt/upv-backup"
+NEW_DIR="\$INSTALL_DIR.new"
+OLD_DIR="\$INSTALL_DIR.old"
+
+# Files that live in the install dir but are NOT produced by the build. A fresh
+# directory would lose them, so carry them across explicitly.
+KEEP="upv-launch.sh upv-maintenance.sh upv-set-maintenance.sh upv-swap-install.sh"
+
 case "\$1" in
-  backup)   rm -rf "\$BACKUP_DIR"; cp -a "\$INSTALL_DIR" "\$BACKUP_DIR" ;;
-  install)  [ -d "\$2" ] || { echo "src missing"; exit 2; }; cp -a "\$2/." "\$INSTALL_DIR/" ;;
-  rollback) [ -d "\$BACKUP_DIR" ] || { echo "no backup"; exit 2; }; cp -a "\$BACKUP_DIR/." "\$INSTALL_DIR/" ;;
+  backup)
+    rm -rf "\$BACKUP_DIR"
+    cp -a "\$INSTALL_DIR" "\$BACKUP_DIR"
+    ;;
+
+  install)
+    [ -d "\$2" ] || { echo "src missing"; exit 2; }
+    rm -rf "\$NEW_DIR"
+    cp -a "\$2" "\$NEW_DIR"
+    for f in \$KEEP; do
+      [ -e "\$INSTALL_DIR/\$f" ] && cp -a "\$INSTALL_DIR/\$f" "\$NEW_DIR/\$f"
+    done
+    # Same filesystem, so both renames are atomic.
+    rm -rf "\$OLD_DIR"
+    mv "\$INSTALL_DIR" "\$OLD_DIR"
+    mv "\$NEW_DIR" "\$INSTALL_DIR"
+    chmod +x "\$INSTALL_DIR"/unifi-protect-viewer 2>/dev/null || true
+    echo "installed; previous version kept at \$OLD_DIR"
+    echo "the running app still uses the old binary until it is restarted"
+    ;;
+
+  rollback)
+    [ -d "\$BACKUP_DIR" ] || { echo "no backup"; exit 2; }
+    rm -rf "\$NEW_DIR"
+    rm -rf "\$INSTALL_DIR.failed"
+    [ -d "\$INSTALL_DIR" ] && mv "\$INSTALL_DIR" "\$INSTALL_DIR.failed"
+    cp -a "\$BACKUP_DIR" "\$INSTALL_DIR"
+    echo "rolled back from \$BACKUP_DIR"
+    ;;
+
   *) echo "usage: backup|install <src>|rollback"; exit 1 ;;
 esac
 EOF

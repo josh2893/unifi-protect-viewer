@@ -286,6 +286,11 @@ const WEB_SETTINGS_DEFAULTS = {
   gpuEnabled: true, // hardware acceleration flags on/off
   scheduledRestart: { enabled: false, time: '04:00' }, // daily app restart HH:MM
   maintenanceWindow: { enabled: false, time: '03:00', autoUpdate: false }, // OS update window
+  // Pause <video> elements that are decoded but rendered into a zero-size box.
+  // Protect 7.2.105 keeps a G6 Entry's package camera decoding at 3264x2448
+  // inside a 0x0 element - 28% of a dashboard's decode load, showing nothing.
+  // On by default: it only ever stops streams that render no pixels.
+  pauseIdleStreams: true,
   rememberTokens: [], // array of {token, created} for "remember me" login
 };
 

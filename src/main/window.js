@@ -283,6 +283,23 @@ async function createMainWindow(cliArgs = {}) {
     win.loadFile(path.join(__dirname, '../html/index.html'));
   });
 
+  // Start (or leave off) the main-world idle-stream watcher after every page
+  // load. It is injected into the page, so a reload wipes it and it must be
+  // re-installed each time.
+  win.webContents.on('did-finish-load', () => {
+    let enabled = true;
+    try {
+      const ws = store.getWebSettings ? store.getWebSettings() : null;
+      if (ws && ws.pauseIdleStreams === false) enabled = false;
+    } catch (_) {
+      /* settings unreadable - default to on */
+    }
+    // Give Protect a moment to build the grid before the first sweep.
+    setTimeout(() => {
+      Promise.resolve(require('./tiles').setIdlePause(enabled, null)).catch(() => {});
+    }, 8000);
+  });
+
   await loadInitialPage(win, cliArgs);
 
   return win;

@@ -214,7 +214,6 @@ describe('app.js – startup side effects', () => {
     requireFreshApp();
     assert.strictEqual(lastArg, null, 'Menu.setApplicationMenu must be called with null');
   });
-
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

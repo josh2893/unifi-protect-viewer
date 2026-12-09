@@ -385,15 +385,10 @@ async function startLiveviewAutomation() {
     isModernVersion(protectVersion)
   ) {
     setOverlayStatus('Loading cameras\u2026', `Applying Protect ${protectVersion} layout`);
-    console.log('[upv] applying Protect 4.x+ liveview handler (pass 1)');
-    await applyLiveviewV4andNewer();
-    console.log('[upv] pass 1 done – waiting 4 s for lazy-rendered elements');
-    setOverlayStatus('Loading cameras\u2026', 'Waiting for lazy camera slots');
-    await wait(500);
-    console.log('[upv] applying Protect 4.x+ liveview handler (pass 2 – lazy elements)');
-    await applyLiveviewV4andNewer();
-    hideOverlay('v4+ ready');
-    console.log('[upv] Protect 4.x+ liveview setup complete');
+    if (await applyLiveviewV4andNewer()) {
+      hideOverlay('v4+ ready');
+      console.log('[upv] Protect 4.x+ liveview setup complete');
+    }
   }
 
   // ── Session renewal ───────────────────────────────────────────────────────
@@ -771,51 +766,40 @@ function computeViewportMaxWidth(viewportsEl) {
  * Rewrites the rule when the value changes, so a layout switch is not left
  * pinned to a stale cap.
  */
-function persistViewportMaxWidth(viewportWrapperEl, maxWidth) {
+function persistViewportMaxWidth(selector, maxWidth) {
   const styleId = '__upv_viewport_maxwidth';
-  const wrapperClass = viewportWrapperEl
-    ? Array.from(viewportWrapperEl.classList).find((c) =>
-        c.startsWith('liveview__ViewportsWrapper'),
-      )
-    : null;
-  const selector = wrapperClass ? `.${wrapperClass}` : '[class^=liveview__ViewportsWrapper]';
   let styleEl = document.getElementById(styleId);
   if (!styleEl) {
     styleEl = document.createElement('style');
     styleEl.id = styleId;
     document.head.appendChild(styleEl);
   }
-  const rule = `${selector}{max-width:${maxWidth}!important;max-height:100vh!important;overflow:hidden!important;}`;
+  const rule = `${selector}{max-width:${maxWidth}!important;}`;
   if (styleEl.textContent !== rule) {
     styleEl.textContent = rule;
-    console.log(
-      `[upv] v4+: persisted maxWidth="${maxWidth}" + maxHeight/overflow via <style id="${styleId}">`,
-    );
+    console.log(`[upv] v4+: persisted maxWidth="${maxWidth}"`);
   }
 }
 
 /** Measures the current grid and applies the matching cap. */
-function fitViewportToGrid(liveViewEl, SEL) {
-  const root = liveViewEl ?? document;
-  const wrapperEl = root.querySelector(SEL.viewportWrapper);
-  if (!wrapperEl) return;
-  const maxWidth = computeViewportMaxWidth(root.querySelector(SEL.viewports));
-  applyStyle(wrapperEl, 'maxWidth', maxWidth);
-  persistViewportMaxWidth(wrapperEl, maxWidth);
+function fitViewportToGrid(SEL) {
+  if (!document.querySelector(SEL.viewportWrapper)) return;
+  const maxWidth = computeViewportMaxWidth(document.querySelector(SEL.viewports));
+  persistViewportMaxWidth(SEL.viewportWrapper, maxWidth);
 }
 
 /**
  * Re-fits when the liveview layout changes (s2 -> s4) or the window resizes.
  * Converges: an unchanged cap rewrites nothing, so the observer cannot loop.
  */
-function watchGridLayout(liveViewEl, SEL) {
+function watchGridLayout(SEL) {
   if (window.__upv_grid_watcher) return;
   window.__upv_grid_watcher = true;
 
-  const refit = () => fitViewportToGrid(liveViewEl, SEL);
+  const refit = () => fitViewportToGrid(SEL);
   window.addEventListener('resize', refit);
 
-  const viewportsEl = (liveViewEl ?? document).querySelector(SEL.viewports);
+  const viewportsEl = document.querySelector(SEL.viewports);
   if (viewportsEl) {
     // The layout is encoded in a class token (e.g. "s2"), so watch class only.
     new MutationObserver(refit).observe(viewportsEl, {
@@ -828,90 +812,59 @@ function watchGridLayout(liveViewEl, SEL) {
 
 async function applyLiveviewV4andNewer() {
   const SEL = {
-    fullscreenWrapper: '[class^=liveView__FullscreenWrapper]',
-    liveViewWrapper: '[class^=liveView__LiveViewWrapper]',
-    widgets: '[class^=dashboard__Widgets]',
-    expandButton: 'button[class^=dashboard__ExpandButton]',
-    expandButtonRoot: '[class^=ExpandButton__Root]',
-    dashboardContent: '[class^=dashboard__Content]',
-    commonWidget: '[class^=common__Widget]',
-    scrollable: '[class^=dashboard__Scrollable]',
-    viewportWrapper: '[class^=liveview__ViewportsWrapper]',
-    viewports: '[class^="liveview__Viewports-"]',
-    optionButtons: '[data-testid="option"]',
-    timelineButtons:
-      '[class^=LiveViewGridSlot__PlayerOptions] [class^=PlayerTopLeftControls__ButtonGroup]',
-    viewportErrors: '[class^=ViewportError__Wrapper]',
-    styledNav: '[class^=Nav__StyledNavigation]',
+    fullscreenWrapper: '[class*="liveView__FullscreenWrapper" i]',
+    liveViewWrapper: '[class*="liveView__LiveViewWrapper" i]',
+    widgets: '[class*="dashboard__Widgets"]',
+    expandButton: 'button[class*="dashboard__ExpandButton"]',
+    expandButtonRoot: '[class*="ExpandButton__Root"]',
+    dashboardContent: '[class*="dashboard__Content"]',
+    commonWidget: '[class*="common__Widget"]',
+    scrollable: '[class*="dashboard__Scrollable"]',
+    viewportWrapper: '[class*="liveview__ViewportsWrapper" i]',
+    viewports: '[class*="liveview__Viewports-" i]',
+    viewportErrors: '[class*="ViewportError__Wrapper"]',
   };
 
-  console.log('[upv] v4+: waiting for fullscreen wrapper');
-  await waitUntil(() => hasElements(document.querySelectorAll(SEL.fullscreenWrapper)));
-  console.log('[upv] v4+: fullscreen wrapper found');
+  // Install the layout before waiting for the grid so late or remounted navigation is hidden.
+  const layoutStyleId = '__upv_v4_layout';
+  if (!document.getElementById(layoutStyleId)) {
+    const navigation = 'nav, [role="navigation"], [class*="Nav__StyledNavigation"]';
+    const sidebar = ':is(aside, [role="complementary"], [class*="Sidebar__" i])';
+    const layoutChrome = [
+      'header',
+      '[role="banner"]',
+      navigation,
+      `${sidebar}:has(${navigation}, a[href^="/protect/"])`,
+    ].join(', ');
+    const viewport = SEL.viewportWrapper;
+    const style = document.createElement('style');
+    style.id = layoutStyleId;
+    style.textContent = [
+      'body{background:black!important;}',
+      `:is(${layoutChrome}):not(:has(${viewport})):not(${viewport} *){display:none!important;}`,
+      `${SEL.widgets}, ${SEL.expandButton}, ${SEL.expandButtonRoot}{display:none!important;}`,
+      `${SEL.dashboardContent}{display:block!important;padding:0!important;}`,
+      `${SEL.fullscreenWrapper}, ${SEL.viewportErrors}{background-color:black!important;}`,
+      `${SEL.liveViewWrapper} ${SEL.commonWidget}{border:0!important;}`,
+      `${SEL.liveViewWrapper} ${SEL.scrollable}{padding-bottom:0!important;}`,
+      `${viewport}{max-height:100vh!important;overflow:hidden!important;}`,
+    ].join('\n');
+    document.head.appendChild(style);
+  }
+
   await dismissAllModals();
-
-  console.log('[upv] v4+: hiding global chrome (header, nav)');
-  applyStyle(document.body, 'background', 'black');
-  applyStyle(document.getElementsByTagName('header')[0], 'display', 'none');
-  applyStyle(document.getElementsByTagName('nav')[0], 'display', 'none');
-  applyStyle(document.querySelectorAll(SEL.styledNav)[0], 'display', 'none');
-
-  console.log('[upv] v4+: hiding dashboard chrome, expanding viewport');
-  applyStyle(document.querySelectorAll(SEL.widgets)[0], 'display', 'none');
-  applyStyle(document.querySelectorAll(SEL.expandButton)[0], 'display', 'none');
-  applyStyle(document.querySelectorAll(SEL.fullscreenWrapper)[0], 'backgroundColor', 'black');
-
-  const contentEl = document.querySelectorAll(SEL.dashboardContent)[0];
-  applyStyle(contentEl, 'display', 'block');
-  applyStyle(contentEl, 'padding', '0');
-  applyStyle(document.querySelector(SEL.expandButtonRoot), 'display', 'none');
-
-  const liveViewEl = document.querySelectorAll(SEL.liveViewWrapper)[0];
-  applyStyle(liveViewEl?.querySelectorAll(SEL.commonWidget)[0], 'border', '0');
-  applyStyle(liveViewEl?.querySelectorAll(SEL.scrollable)[0], 'paddingBottom', '0');
-  const viewportWrapperEl = liveViewEl?.querySelectorAll(SEL.viewportWrapper)[0];
-  applyStyle(viewportWrapperEl, 'maxHeight', '100vh');
-  applyStyle(viewportWrapperEl, 'overflow', 'hidden');
-
-  // Cap the wrapper to the grid's true aspect (cols/rows), not a single 16:9
-  // slot – Protect measures this wrapper to size the camera slots, so a
-  // single-camera cap shrinks a multi-camera grid. See computeViewportMaxWidth.
-  fitViewportToGrid(liveViewEl, SEL);
-  watchGridLayout(liveViewEl, SEL);
-
-  console.log('[upv] v4+: waiting for per-camera option buttons');
-  const optionsFound = await waitUntil(() =>
-    hasElements(document.querySelectorAll(SEL.optionButtons)),
+  console.log('[upv] v4+: waiting for the camera grid');
+  const gridFound = await waitUntil(
+    () => document.querySelector(SEL.viewportWrapper) !== null,
+    OVERLAY_FALLBACK_MS,
   );
-  if (optionsFound) {
-    const n = document.querySelectorAll(SEL.optionButtons).length;
-    console.log(`[upv] v4+: hiding ${n} option button(s)`);
-    document
-      .querySelectorAll(SEL.optionButtons)
-      .forEach((btn) => applyStyle(btn, 'display', 'none'));
+  if (gridFound) {
+    // Allow lazy slots to render before measuring the shape of the grid.
+    await wait(500);
+    fitViewportToGrid(SEL);
+    watchGridLayout(SEL);
   } else {
-    console.warn('[upv] v4+: option buttons not found within timeout');
-  }
-
-  console.log('[upv] v4+: waiting for "Go to Timeline" button group (max 1 s)');
-  const timelineFound = await waitUntil(
-    () => hasElements(document.querySelectorAll(SEL.timelineButtons)),
-    1_000,
-  );
-  if (timelineFound) {
-    const n = document.querySelectorAll(SEL.timelineButtons).length;
-    console.log(`[upv] v4+: hiding ${n} timeline button group(s)`);
-    document
-      .querySelectorAll(SEL.timelineButtons)
-      .forEach((btn) => applyStyle(btn, 'display', 'none'));
-  } else {
-    console.log('[upv] v4+: no timeline buttons found (may not be present in this layout)');
-  }
-
-  const errorSlots = document.querySelectorAll(SEL.viewportErrors);
-  if (errorSlots.length > 0) {
-    console.log(`[upv] v4+: painting ${errorSlots.length} error/missing camera slot(s) black`);
-    errorSlots.forEach((el) => applyStyle(el, 'backgroundColor', 'black'));
+    console.warn('[upv] v4+: camera grid not found before layout timeout');
   }
 
   // Kiosk: set the grid streaming quality BEFORE hiding the control bar, since
@@ -942,21 +895,18 @@ async function applyLiveviewV4andNewer() {
     kioskStyle.textContent = [
       `*{cursor:none!important;}`,
       `[data-testid="option"]{display:none!important;}`,
-      `[class^=PlayerTopLeftControls__ButtonGroup]{display:none!important;}`,
-      `[class^=LiveViewGridSlot__PlayerOptions]{display:none!important;}`,
+      `[class*="PlayerTopLeftControls__ButtonGroup"]{display:none!important;}`,
+      `[class*="LiveViewGridSlot__PlayerOptions"]{display:none!important;}`,
       // Bottom live controls bar: viewport tabs, quality + Protect's own
       // fullscreen button. Safe to hide: the app does its own fullscreen via
       // Electron (win.setFullScreen), it never clicks Protect's button.
-      `[class^=LiveviewControls__LiveControlsContainer]{display:none!important;}`,
-      `[class^=dashboard__Widgets]{display:none!important;}`,
-      `[class^=dashboard__ExpandButton]{display:none!important;}`,
-      `[class^=ExpandButton__Root]{display:none!important;}`,
+      `[class*="LiveviewControls__LiveControlsContainer"]{display:none!important;}`,
     ].join('');
     document.head.appendChild(kioskStyle);
     console.log(`[upv] v4+: applied kiosk cursor/control hiding via <style id="${kioskStyleId}">`);
   }
 
-  console.log('[upv] v4+: done');
+  return gridFound;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

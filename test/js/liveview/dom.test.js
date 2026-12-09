@@ -1088,11 +1088,11 @@ describe('preload.js – liveview v3 selector contracts', () => {
 
 describe('preload.js – liveview v4+ selector contracts', () => {
   const V4_SELECTORS = [
-    '[class^=liveView__FullscreenWrapper]',
-    '[class^=liveView__LiveViewWrapper]',
+    '[class*="liveView__FullscreenWrapper" i]',
+    '[class*="liveview__ViewportsWrapper" i]',
     '[data-testid="option"]',
-    '[class^=LiveViewGridSlot__PlayerOptions] [class^=PlayerTopLeftControls__ButtonGroup]',
-    '[class^=ViewportError__Wrapper]',
+    '[class*="LiveViewGridSlot__PlayerOptions"]',
+    '[class*="ViewportError__Wrapper"]',
   ];
 
   for (const sel of V4_SELECTORS) {
@@ -1100,20 +1100,6 @@ describe('preload.js – liveview v4+ selector contracts', () => {
       assert.ok(preloadSource.includes(sel), `v4+ liveview handler must use selector: ${sel}`);
     });
   }
-
-  test('v4+ sets viewport maxHeight to 100vh', () => {
-    assert.ok(
-      preloadSource.includes("'maxHeight', '100vh'"),
-      'v4+ viewport maxHeight must be "100vh"',
-    );
-  });
-
-  test('v4+ clips viewport wrapper overflow', () => {
-    assert.ok(
-      preloadSource.includes("applyStyle(viewportWrapperEl, 'overflow', 'hidden')"),
-      'v4+ must set overflow hidden on the viewport wrapper',
-    );
-  });
 
   test('v4+ derives viewport maxWidth from the grid aspect, not a fixed 16:9', () => {
     assert.ok(
@@ -1155,11 +1141,83 @@ describe('preload.js – liveview v4+ selector contracts', () => {
     );
   });
 
-  test('v4+ error slot background set to "black"', () => {
-    assert.ok(
-      preloadSource.includes("'backgroundColor', 'black'"),
-      'v4+ must set backgroundColor to "black" for error slots',
-    );
+});
+
+describe('preload.js – modern liveview startup', () => {
+  async function runModernStartup(gridMounted) {
+    const styles = new Map();
+    const waits = [];
+    const fades = [];
+    const qualityRequests = [];
+    const url = 'https://cam.local/protect/dashboard/1';
+    const version = { innerText: 'Protect 7.4.114', innerHTML: 'Protect 7.4.114' };
+    const viewport = makeEl();
+    const grid = makeEl();
+    const qualityControl = makeEl();
+    const sandbox = runInSandbox({
+      require: () => ({
+        contextBridge: { exposeInMainWorld: () => {} },
+        ipcRenderer: { send: () => {}, invoke: async () => ({ url, quality: 'high' }) },
+      }),
+      document: {
+        URL: url,
+        getElementById: (id) => styles.get(id) ?? null,
+        getElementsByClassName: () => [],
+        createElement: makeEl,
+        querySelectorAll: (selector) => (selector.includes('Version__Row') ? [version] : []),
+        querySelector: (selector) => {
+          if (selector.includes('ViewportsWrapper')) {
+            assert.ok(styles.has('__upv_v4_layout'), 'layout must be injected before waiting');
+            return gridMounted ? viewport : null;
+          }
+          if (selector.includes('liveview__Viewports-')) return gridMounted ? grid : null;
+          if (selector.includes('QualityControls__Root')) return qualityControl;
+          return null;
+        },
+        head: { appendChild: (el) => styles.set(el.id, el) },
+      },
+      getComputedStyle: () => ({ gridTemplateColumns: '100px 100px', gridTemplateRows: '56px' }),
+      MutationObserver: class {
+        observe() {}
+      },
+    });
+    sandbox.waitUntil = async (condition, timeout) => {
+      waits.push(timeout);
+      return Boolean(condition());
+    };
+    sandbox.activateDarkTheme = async () => {};
+    sandbox.setGridQuality = async (quality) => {
+      qualityRequests.push({ quality, controlsHidden: styles.has('__upv_kiosk_hide') });
+      return true;
+    };
+    sandbox.hideOverlay = (reason) => fades.push({ reason, styles: [...styles.keys()] });
+
+    await sandbox.startLiveviewAutomation();
+    return { styles, waits, fades, qualityRequests };
+  }
+
+  test('reveals the fitted grid with chrome hidden even without the old fullscreen wrapper or tile buttons', async () => {
+    const { styles, waits, fades, qualityRequests } = await runModernStartup(true);
+
+    assert.match(styles.get('__upv_v4_layout').textContent, /\[role="navigation"\]/);
+    assert.match(styles.get('__upv_v4_layout').textContent, /Nav__StyledNavigation/);
+    assert.match(styles.get('__upv_viewport_maxwidth').textContent, /calc\(100vh \* .* \* 2 \/ 1\)/);
+    assert.deepEqual(qualityRequests, [{ quality: 'high', controlsHidden: false }]);
+    assert.deepEqual(waits.slice(-2), [20_000, 5_000]);
+    assert.deepEqual(fades, [
+      {
+        reason: 'v4+ ready',
+        styles: ['__upv_v4_layout', '__upv_viewport_maxwidth', '__upv_kiosk_hide'],
+      },
+    ]);
+  });
+
+  test('leaves the splash fallback in charge if the grid does not mount', async () => {
+    const { styles, fades } = await runModernStartup(false);
+
+    assert.ok(styles.has('__upv_v4_layout'));
+    assert.equal(styles.has('__upv_viewport_maxwidth'), false);
+    assert.deepEqual(fades, []);
   });
 });
 

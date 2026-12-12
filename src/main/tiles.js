@@ -39,6 +39,8 @@ const SEL = {
   viewport: '[class^="liveview__Viewport-"]',
   modeSelector: '[class^="CameraStreamSelector__Root"]',
   toolbarButton: '[class*="ToolbarButton"]',
+  fitButton:
+    'button:has(svg[data-icon="ExpandIcon"]), button:has(svg[data-icon="ContractIcon"])',
 };
 
 // ── In-page helpers (strings: these execute in the page, not here) ────────────
@@ -208,6 +210,7 @@ const TILE_SUMMARY = `
       }),
       modeCount: modes.length,
       toolbarCount: toolbar.length,
+      fitButtonCount: t.el.querySelectorAll(${JSON.stringify(SEL.fitButton)}).length,
     };
   };
 `;
@@ -275,7 +278,7 @@ async function setTileMode(tileIndex, modeIndex, logger) {
 /**
  * Toggles a tile's picture-fit button ("Fit to Window" / native).
  * @param {number} tileIndex index from listTiles()
- * @param {number} [buttonIndex] which toolbar button; defaults to the first
+ * @param {number} [buttonIndex] which fit control; defaults to the first
  */
 async function toggleTileAspect(tileIndex, buttonIndex, logger) {
   const bi = Number.isInteger(buttonIndex) ? buttonIndex : 0;
@@ -285,8 +288,8 @@ async function toggleTileAspect(tileIndex, buttonIndex, logger) {
     ${CLICK_HELPER}
     const t = upvTileEls()[${Number(tileIndex)}];
     if (!t) return { ok: false, error: 'tile not found' };
-    const btns = t.el.querySelectorAll(${JSON.stringify(SEL.toolbarButton)});
-    if (!btns.length) return { ok: false, error: 'this tile has no toolbar buttons' };
+    const btns = t.el.querySelectorAll(${JSON.stringify(SEL.fitButton)});
+    if (!btns.length) return { ok: false, error: 'this tile has no fit control' };
     const btn = btns[${bi}];
     if (!btn) return { ok: false, error: 'button out of range (' + btns.length + ' available)' };
     const v = t.el.querySelector('video');

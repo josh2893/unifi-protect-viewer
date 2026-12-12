@@ -830,12 +830,12 @@ async function applyLiveviewV4andNewer() {
   const SEL = {
     fullscreenWrapper: '[class^=liveView__FullscreenWrapper]',
     liveViewWrapper: '[class^=liveView__LiveViewWrapper]',
-    widgets: '[class^=dashboard__Widgets]',
+    widgets: '[class^=dashboard__Widgets], [class^=layout__WidgetsArea]',
     expandButton: 'button[class^=dashboard__ExpandButton]',
     expandButtonRoot: '[class^=ExpandButton__Root]',
-    dashboardContent: '[class^=dashboard__Content]',
+    dashboardContent: '[class^=dashboard__Content], [class^=layout__Content]',
     commonWidget: '[class^=common__Widget]',
-    scrollable: '[class^=dashboard__Scrollable]',
+    scrollable: '[class^=dashboard__Scrollable], [class^=layout__Scrollable]',
     viewportWrapper: '[class^=liveview__ViewportsWrapper]',
     viewports: '[class^="liveview__Viewports-"]',
     optionButtons: '[data-testid="option"]',
@@ -844,6 +844,22 @@ async function applyLiveviewV4andNewer() {
     viewportErrors: '[class^=ViewportError__Wrapper]',
     styledNav: '[class^=Nav__StyledNavigation]',
   };
+
+  // Protect 7.4 moved the dashboard widgets and grid into layout__ components.
+  // Persist these rules so late controls and React replacements use the same layout.
+  const layoutStyleId = '__upv_liveview_layout';
+  if (!document.getElementById(layoutStyleId)) {
+    const style = document.createElement('style');
+    style.id = layoutStyleId;
+    style.textContent = [
+      `header, nav, ${SEL.styledNav}, ${SEL.widgets}, ${SEL.expandButton}, ${SEL.expandButtonRoot}{display:none!important;}`,
+      `${SEL.dashboardContent}{display:block!important;padding:0!important;}`,
+      `${SEL.liveViewWrapper} ${SEL.commonWidget}{border:0!important;}`,
+      `${SEL.liveViewWrapper} :is(${SEL.scrollable}){padding-bottom:0!important;}`,
+      `${SEL.optionButtons}, ${SEL.timelineButtons}{display:none!important;}`,
+    ].join('\n');
+    document.head.appendChild(style);
+  }
 
   console.log('[upv] v4+: waiting for fullscreen wrapper');
   await waitUntil(() => hasElements(document.querySelectorAll(SEL.fullscreenWrapper)));
@@ -878,35 +894,6 @@ async function applyLiveviewV4andNewer() {
   // single-camera cap shrinks a multi-camera grid. See computeViewportMaxWidth.
   fitViewportToGrid(liveViewEl, SEL);
   watchGridLayout(liveViewEl, SEL);
-
-  console.log('[upv] v4+: waiting for per-camera option buttons');
-  const optionsFound = await waitUntil(() =>
-    hasElements(document.querySelectorAll(SEL.optionButtons)),
-  );
-  if (optionsFound) {
-    const n = document.querySelectorAll(SEL.optionButtons).length;
-    console.log(`[upv] v4+: hiding ${n} option button(s)`);
-    document
-      .querySelectorAll(SEL.optionButtons)
-      .forEach((btn) => applyStyle(btn, 'display', 'none'));
-  } else {
-    console.warn('[upv] v4+: option buttons not found within timeout');
-  }
-
-  console.log('[upv] v4+: waiting for "Go to Timeline" button group (max 1 s)');
-  const timelineFound = await waitUntil(
-    () => hasElements(document.querySelectorAll(SEL.timelineButtons)),
-    1_000,
-  );
-  if (timelineFound) {
-    const n = document.querySelectorAll(SEL.timelineButtons).length;
-    console.log(`[upv] v4+: hiding ${n} timeline button group(s)`);
-    document
-      .querySelectorAll(SEL.timelineButtons)
-      .forEach((btn) => applyStyle(btn, 'display', 'none'));
-  } else {
-    console.log('[upv] v4+: no timeline buttons found (may not be present in this layout)');
-  }
 
   const errorSlots = document.querySelectorAll(SEL.viewportErrors);
   if (errorSlots.length > 0) {

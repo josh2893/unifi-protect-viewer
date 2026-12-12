@@ -14,24 +14,6 @@
  * Inlined into src/js/preload.js. Edit here for review, then sync to preload.js.
  */
 
-const SEL = {
-  fullscreenWrapper: '[class^=liveView__FullscreenWrapper]',
-  liveViewWrapper: '[class^=liveView__LiveViewWrapper]',
-  widgets: '[class^=dashboard__Widgets]',
-  expandButton: 'button[class^=dashboard__ExpandButton]',
-  expandButtonRoot: '[class^=ExpandButton__Root]',
-  dashboardContent: '[class^=dashboard__Content]',
-  commonWidget: '[class^=common__Widget]',
-  scrollable: '[class^=dashboard__Scrollable]',
-  viewportWrapper: '[class^=liveview__ViewportsWrapper]',
-  viewports: '[class^="liveview__Viewports-"]',
-  optionButtons: '[data-testid="option"]',
-  timelineButtons:
-    '[class^=LiveViewGridSlot__PlayerOptions] [class^=PlayerTopLeftControls__ButtonGroup]',
-  viewportErrors: '[class^=ViewportError__Wrapper]',
-  styledNav: '[class^=Nav__StyledNavigation]',
-};
-
 /**
  * Returns the max-width the viewport wrapper may occupy while keeping every
  * grid slot at 16:9.
@@ -123,12 +105,41 @@ function watchGridLayout(liveViewEl, SEL) {
   console.log('[upv] v4+: grid layout watcher installed');
 }
 
-/**
- * Strips the Unifi 4.x+ UI chrome, expands the liveview fullscreen and caps
- * the viewport wrapper to the grid's true aspect (no scrollbars, no crop).
- * @returns {Promise<void>}
- */
 async function applyLiveviewV4andNewer() {
+  const SEL = {
+    fullscreenWrapper: '[class^=liveView__FullscreenWrapper]',
+    liveViewWrapper: '[class^=liveView__LiveViewWrapper]',
+    widgets: '[class^=dashboard__Widgets], [class^=layout__WidgetsArea]',
+    expandButton: 'button[class^=dashboard__ExpandButton]',
+    expandButtonRoot: '[class^=ExpandButton__Root]',
+    dashboardContent: '[class^=dashboard__Content], [class^=layout__Content]',
+    commonWidget: '[class^=common__Widget]',
+    scrollable: '[class^=dashboard__Scrollable], [class^=layout__Scrollable]',
+    viewportWrapper: '[class^=liveview__ViewportsWrapper]',
+    viewports: '[class^="liveview__Viewports-"]',
+    optionButtons: '[data-testid="option"]',
+    timelineButtons:
+      '[class^=LiveViewGridSlot__PlayerOptions] [class^=PlayerTopLeftControls__ButtonGroup]',
+    viewportErrors: '[class^=ViewportError__Wrapper]',
+    styledNav: '[class^=Nav__StyledNavigation]',
+  };
+
+  // Protect 7.4 moved the dashboard widgets and grid into layout__ components.
+  // Persist these rules so late controls and React replacements use the same layout.
+  const layoutStyleId = '__upv_liveview_layout';
+  if (!document.getElementById(layoutStyleId)) {
+    const style = document.createElement('style');
+    style.id = layoutStyleId;
+    style.textContent = [
+      `header, nav, ${SEL.styledNav}, ${SEL.widgets}, ${SEL.expandButton}, ${SEL.expandButtonRoot}{display:none!important;}`,
+      `${SEL.dashboardContent}{display:block!important;padding:0!important;}`,
+      `${SEL.liveViewWrapper} ${SEL.commonWidget}{border:0!important;}`,
+      `${SEL.liveViewWrapper} :is(${SEL.scrollable}){padding-bottom:0!important;}`,
+      `${SEL.optionButtons}, ${SEL.timelineButtons}{display:none!important;}`,
+    ].join('\n');
+    document.head.appendChild(style);
+  }
+
   console.log('[upv] v4+: waiting for fullscreen wrapper');
   await waitUntil(() => hasElements(document.querySelectorAll(SEL.fullscreenWrapper)));
   console.log('[upv] v4+: fullscreen wrapper found');
@@ -163,40 +174,54 @@ async function applyLiveviewV4andNewer() {
   fitViewportToGrid(liveViewEl, SEL);
   watchGridLayout(liveViewEl, SEL);
 
-  console.log('[upv] v4+: waiting for per-camera option buttons');
-  const optionsFound = await waitUntil(() =>
-    hasElements(document.querySelectorAll(SEL.optionButtons)),
-  );
-  if (optionsFound) {
-    const n = document.querySelectorAll(SEL.optionButtons).length;
-    console.log(`[upv] v4+: hiding ${n} option button(s)`);
-    document
-      .querySelectorAll(SEL.optionButtons)
-      .forEach((btn) => applyStyle(btn, 'display', 'none'));
-  } else {
-    console.warn('[upv] v4+: option buttons not found within timeout');
-  }
-
-  console.log('[upv] v4+: waiting for "Go to Timeline" button group (max 1 s)');
-  const timelineFound = await waitUntil(
-    () => hasElements(document.querySelectorAll(SEL.timelineButtons)),
-    1_000,
-  );
-  if (timelineFound) {
-    const n = document.querySelectorAll(SEL.timelineButtons).length;
-    console.log(`[upv] v4+: hiding ${n} timeline button group(s)`);
-    document
-      .querySelectorAll(SEL.timelineButtons)
-      .forEach((btn) => applyStyle(btn, 'display', 'none'));
-  } else {
-    console.log('[upv] v4+: no timeline buttons found (may not be present in this layout)');
-  }
-
   const errorSlots = document.querySelectorAll(SEL.viewportErrors);
   if (errorSlots.length > 0) {
     console.log(`[upv] v4+: painting ${errorSlots.length} error/missing camera slot(s) black`);
     errorSlots.forEach((el) => applyStyle(el, 'backgroundColor', 'black'));
   }
+
+  // Kiosk: set the grid streaming quality BEFORE hiding the control bar, since
+  // setting it requires clicking the (still-visible) quality menu.
+  try {
+    const qReady = await waitUntil(
+      () => !!document.querySelector('[class^=QualityControls__Root]'),
+      5_000,
+    );
+    if (qReady) {
+      await setGridQuality(_desiredQuality || 'low');
+    } else {
+      console.warn('[upv] quality: control bar not found within 5 s; skipping quality set');
+    }
+  } catch (e) {
+    console.warn(`[upv] quality: error setting grid quality: ${e && e.message}`);
+  }
+
+  // Kiosk hardening: hide the mouse cursor and suppress the hover-activated tile
+  // controls / bottom control bar. On a no-mouse kiosk (especially under
+  // Wayland/labwc, where unclutter and xdotool do not work) the pointer can sit
+  // parked over a tile and keep these overlays permanently visible. Forcing them
+  // off in persistent CSS solves both, and survives React re-mounts.
+  const kioskStyleId = '__upv_kiosk_hide';
+  if (!document.getElementById(kioskStyleId)) {
+    const kioskStyle = document.createElement('style');
+    kioskStyle.id = kioskStyleId;
+    kioskStyle.textContent = [
+      `*{cursor:none!important;}`,
+      `[data-testid="option"]{display:none!important;}`,
+      `[class^=PlayerTopLeftControls__ButtonGroup]{display:none!important;}`,
+      `[class^=LiveViewGridSlot__PlayerOptions]{display:none!important;}`,
+      // Bottom live controls bar: viewport tabs, quality + Protect's own
+      // fullscreen button. Safe to hide: the app does its own fullscreen via
+      // Electron (win.setFullScreen), it never clicks Protect's button.
+      `[class^=LiveviewControls__LiveControlsContainer]{display:none!important;}`,
+      `[class^=dashboard__Widgets]{display:none!important;}`,
+      `[class^=dashboard__ExpandButton]{display:none!important;}`,
+      `[class^=ExpandButton__Root]{display:none!important;}`,
+    ].join('');
+    document.head.appendChild(kioskStyle);
+    console.log(`[upv] v4+: applied kiosk cursor/control hiding via <style id="${kioskStyleId}">`);
+  }
+
   console.log('[upv] v4+: done');
 }
 

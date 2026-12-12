@@ -1087,6 +1087,66 @@ describe('preload.js – liveview v3 selector contracts', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('preload.js – liveview v4+ selector contracts', () => {
+  test('removes the Protect 7.4 widgets and reserved grid space when optional buttons are absent', async () => {
+    const widgets = makeEl();
+    const content = makeEl();
+    const fullscreen = makeEl();
+    const viewport = makeEl();
+    const viewports = makeEl();
+    const scrollable = makeEl();
+    const liveView = makeEl();
+    const styles = new Map();
+    const elements = [
+      ['layout__WidgetsArea-sc-azrat0-2', widgets],
+      ['layout__Content-sc-azrat0-0', content],
+      ['layout__Scrollable-sc-azrat0-4', scrollable],
+      ['liveView__FullscreenWrapper-sc-o64eat-3', fullscreen],
+      ['liveView__LiveViewWrapper-sc-o64eat-2', liveView],
+      ['liveview__ViewportsWrapper-sc-xf5wrh-2', viewport],
+      ['liveview__Viewports-sc-xf5wrh-3', viewports],
+    ];
+    const queryAll = (selector) =>
+      elements
+        .filter(([className]) =>
+          selector.split(',').some((part) => {
+            const prefix = part.trim().match(/^\[class\^=["']?([^"'\]]+)["']?\]$/);
+            return prefix && className.startsWith(prefix[1]);
+          }),
+        )
+        .map(([, element]) => element);
+    liveView.querySelectorAll = queryAll;
+    liveView.querySelector = (selector) => queryAll(selector)[0] ?? null;
+    const sandbox = runInSandbox({
+      document: {
+        querySelectorAll: queryAll,
+        querySelector: (selector) => queryAll(selector)[0] ?? null,
+        getElementsByTagName: () => [],
+        getElementById: (id) => styles.get(id) ?? null,
+        createElement: makeEl,
+        head: { appendChild: (style) => styles.set(style.id, style) },
+        body: makeEl(),
+      },
+      getComputedStyle: () => ({ gridTemplateColumns: '100px 100px', gridTemplateRows: '56px' }),
+      MutationObserver: class {
+        observe() {}
+      },
+    });
+    sandbox.dismissAllModals = async () => {};
+    sandbox.waitUntil = async (condition, timeout) => {
+      const ready = condition();
+      if (!ready) assert.equal(timeout, 5_000, 'an absent optional control must have a short wait');
+      return Boolean(ready);
+    };
+
+    await sandbox.applyLiveviewV4andNewer();
+
+    assert.equal(widgets.style.display, 'none');
+    assert.equal(content.style.display, 'block');
+    assert.equal(content.style.padding, '0');
+    assert.equal(scrollable.style.paddingBottom, '0');
+    assert.ok(styles.has('__upv_liveview_layout'));
+  });
+
   const V4_SELECTORS = [
     '[class^=liveView__FullscreenWrapper]',
     '[class^=liveView__LiveViewWrapper]',

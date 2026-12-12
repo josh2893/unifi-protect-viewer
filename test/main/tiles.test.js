@@ -116,6 +116,12 @@ function el(opts) {
 function matchOne(node, sel) {
   sel = sel.trim();
   let m;
+  if ((m = sel.match(/^(\w+):has\((.+)\)$/))) {
+    return node.tag === m[1] && node.descendants().some((child) => matchOne(child, m[2]));
+  }
+  if ((m = sel.match(/^(\w+)\[([\w-]+)="([^"]+)"\]$/))) {
+    return node.tag === m[1] && node.getAttribute(m[2]) === m[3];
+  }
   if ((m = sel.match(/^\[class\^="(.+)"\]$/))) return node.classes.some((c) => c.startsWith(m[1]));
   if ((m = sel.match(/^\[class\*="(.+)"\]$/))) return node.classes.some((c) => c.includes(m[1]));
   if (sel === '[role=button]') return node.role === 'button';
@@ -161,7 +167,11 @@ function buildDashboard(kioskMode = false) {
         ? { x: 0, y: 0, width: 0, height: 0 }
         : { x: 100, y: 100, width: 24, height: 24 },
       children: [
-        el({ tag: 'svg', children: [el({ tag: 'path', attrs: { d: 'M3 15V5h14v10H3Z' } })] }),
+        el({
+          tag: 'svg',
+          attrs: { 'data-icon': extra.icon || 'PlaybackIcon' },
+          children: [el({ tag: 'path', attrs: { d: 'M3 15V5h14v10H3Z' } })],
+        }),
       ],
       ...extra,
     });
@@ -212,7 +222,7 @@ function buildDashboard(kioskMode = false) {
           ],
         }),
         mkButton(['ToolbarButton-pofv3w-0', 'cvKALR']),
-        mkButton(['ToolbarButton-pofv3w-0', 'cvKALR']),
+        mkButton(['ToolbarButton-pofv3w-0', 'cvKALR'], { icon: 'ExpandIcon' }),
       ],
       '17B Front Gate - Entry Talk',
       kiosk,
@@ -342,6 +352,12 @@ describe('tiles.js – listTiles against a Protect-shaped DOM', () => {
   test('toolbar buttons are counted per tile', () => {
     assert.equal(result[1].toolbarCount, 2);
     assert.equal(result[0].toolbarCount, 1);
+  });
+
+  test('only advertises fit when the tile has its fit control', () => {
+    assert.equal(result[1].fitButtonCount, 1);
+    assert.equal(result[0].fitButtonCount, 0);
+    assert.equal(result[2].fitButtonCount, 0);
   });
 });
 
@@ -532,22 +548,42 @@ describe('tiles.js – setTileMode against a Protect-shaped DOM', () => {
 });
 
 describe('tiles.js – toggleTileAspect against a Protect-shaped DOM', () => {
-  test('clicks the toolbar button and reports the prior box', async () => {
+  test('clicks the fit button when playback precedes it on Protect 7.4', async () => {
     const src = await scriptFor(() => tiles.toggleTileAspect(1, 0, null));
     const { ctx, clicks } = makeContext();
     const out = vm.runInContext(src, ctx);
     assert.equal(out.ok, true);
-    assert.equal(out.of, 2);
+    assert.equal(out.of, 1);
     assert.equal(out.boxBefore, '401x225');
     assert.ok(clicks.some((c) => c.type === 'click'));
+    const fit = ctx.document.querySelector('button:has(svg[data-icon="ExpandIcon"])');
+    assert.ok(clicks.filter((c) => c.type === 'click').every((c) => fit.contains(c.node)));
   });
 
-  test('reports tiles with no toolbar buttons', async () => {
+  test('rejects an unavailable fit-button index', async () => {
     const src = await scriptFor(() => tiles.toggleTileAspect(1, 5, null));
     const { ctx } = makeContext();
     const out = vm.runInContext(src, ctx);
     assert.equal(out.ok, false);
     assert.match(out.error, /out of range/);
+  });
+
+  test('recognises the Contract icon after the fit has been toggled', async () => {
+    const src = await scriptFor(() => tiles.toggleTileAspect(1, 0, null));
+    const { ctx, clicks } = makeContext();
+    ctx.document.querySelector('svg[data-icon="ExpandIcon"]').setAttribute('data-icon', 'ContractIcon');
+    const out = vm.runInContext(src, ctx);
+    assert.equal(out.ok, true);
+    assert.ok(clicks.some((c) => c.type === 'click'));
+  });
+
+  test('reports a tile without fit controls without clicking playback', async () => {
+    const src = await scriptFor(() => tiles.toggleTileAspect(0, 0, null));
+    const { ctx, clicks } = makeContext();
+    const out = vm.runInContext(src, ctx);
+    assert.equal(out.ok, false);
+    assert.match(out.error, /no fit control/);
+    assert.equal(clicks.length, 0);
   });
 });
 

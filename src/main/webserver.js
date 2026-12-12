@@ -38,6 +38,7 @@ const store = require('./store');
 const sysmanage = require('./sysmanage');
 const tilesApi = require('./tiles');
 const { restartApp } = require('./restart');
+const webhook = require('./webhook');
 
 // Web interface version, read from the WEBCONFIG_VERSION file at project root.
 let WEBCONFIG_VERSION = 'unknown';
@@ -434,6 +435,61 @@ function liveSwitchProfile(profileId, logger) {
 
 // ── Auth endpoints ───────────────────────────────────────────────────────────────
 
+// ── Webhook restart (token auth, no session) ────────────────────────────
+// The decision logic lives in ./webhook.js as a pure function so it can be
+// tested without an HTTP server or an Electron stub. This is the wiring: read
+// the configured token, ask webhook.js what to do, then do it.
+
+// Separate timestamps per action: a recent app restart must not throttle a
+// reboot, and vice versa - they are different capabilities with different
+// windows.
+const lastWebhookAccepted = { restart: 0, reboot: 0 };
+
+/** Configured token, falling back to the install-time environment value. */
+function getWebhookToken() {
+  let fromSettings = '';
+  try {
+    fromSettings = String(store.getWebSettings().webhookToken || '');
+  } catch (_) {
+    /* settings unreadable - fall through to the environment */
+  }
+  return fromSettings || String(process.env.UPV_WEBHOOK_SECRET || '');
+}
+
+/**
+ * Shared handler for both webhook capabilities. The authorisation decision is
+ * identical for each; only what happens on acceptance differs.
+ *
+ * @param {'restart'|'reboot'} action
+ */
+async function handleWebhookAction(action, req, res, logger) {
+  const ip = webhook.clientIp(req.socket);
+  const now = Date.now();
+  const d = webhook.decide({
+    action,
+    expectedToken: getWebhookToken(),
+    headers: req.headers,
+    ip,
+    nowMs: now,
+    lastAcceptedMs: lastWebhookAccepted[action],
+  });
+
+  if (logger) logger.log('app', `[webhook] ${d.log}`);
+
+  if (!d.accept) return sendJson(res, d.status, d.body, d.headers);
+
+  lastWebhookAccepted[action] = now;
+  // Respond first so the caller gets a result; the delay lets it flush before
+  // the process exits or the machine goes down.
+  sendJson(res, d.status, d.body, d.headers);
+
+  if (action === 'reboot') {
+    setTimeout(() => sysmanage.rebootSystem(logger), 400);
+  } else {
+    restartApp({ logger, reason: `webhook restart from ${ip}`, delayMs: 300 });
+  }
+}
+
 async function handleLogin(req, res, logger) {
   let payload;
   try {
@@ -726,6 +782,15 @@ async function handleApi(req, res, url, logger) {
     return sendJson(res, 200, { ok: true, ...r.result });
   }
 
+  // Generate a fresh webhook token. Authenticated (this route is inside
+  // handleApi, which sits behind the session gate).
+  if (req.method === 'POST' && pathname === '/api/webhook/token') {
+    const token = randomBytes(24).toString('base64url');
+    store.setWebSettings({ webhookToken: token });
+    if (logger) logger.log('app', '[webhook] token regenerated from the web interface');
+    return sendJson(res, 200, { ok: true, webhookToken: token });
+  }
+
   if (req.method === 'POST' && pathname === '/api/restart') {
     sendJson(res, 200, { ok: true });
     // Delay briefly so the HTTP response flushes before the process exits.
@@ -781,6 +846,16 @@ async function handleApi(req, res, url, logger) {
     const patch = {};
     if ('gpuEnabled' in payload) patch.gpuEnabled = Boolean(payload.gpuEnabled);
     if ('pauseIdleStreams' in payload) patch.pauseIdleStreams = Boolean(payload.pauseIdleStreams);
+    if ('webhookToken' in payload) {
+      const t = typeof payload.webhookToken === 'string' ? payload.webhookToken.trim() : null;
+      if (!webhook.isValidToken(t)) {
+        return sendJson(res, 400, {
+          error: 'invalid webhook token',
+          detail: 'Use 16-256 printable characters with no spaces, or empty to disable.',
+        });
+      }
+      patch.webhookToken = t;
+    }
     if (payload.scheduledRestart) {
       patch.scheduledRestart = {
         enabled: Boolean(payload.scheduledRestart.enabled),
@@ -967,6 +1042,21 @@ function startWebServer(opts = {}) {
       // ── Public routes ──
       if (req.method === 'POST' && pathname === '/api/login') {
         return await handleLogin(req, res, logger);
+      }
+      // Token-authenticated, deliberately ahead of the session gate so Home
+      // Assistant can call it without a login cookie. POST only: a GET would be
+      // reachable by a stray link or a page prefetch.
+      if (pathname === '/api/webhook/restart' || pathname === '/api/webhook/reboot') {
+        if (req.method !== 'POST') {
+          return sendJson(
+            res,
+            405,
+            { error: 'method not allowed', detail: 'Use POST.' },
+            { Allow: 'POST' },
+          );
+        }
+        const action = pathname === '/api/webhook/reboot' ? 'reboot' : 'restart';
+        return await handleWebhookAction(action, req, res, logger);
       }
       if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
         const html = PAGE_HTML;
@@ -1357,6 +1447,21 @@ const PAGE_HTML = `<!doctype html>
       </div>
     </div>
     <div class="card">
+      <h2>Restart Webhook</h2>
+      <p class="pw-hint" style="margin-top:0">Lets Home Assistant (or a wall button driving it) restart the app &mdash; or reboot the whole Pi &mdash; with a single HTTP call. One token covers both. An empty token disables them entirely.</p>
+      <div class="field">
+        <label>Webhook token</label>
+        <input type="text" id="webhookToken" autocomplete="off" spellcheck="false" placeholder="(disabled &mdash; generate one, or paste your fleet secret)">
+      </div>
+      <div class="row">
+        <button class="btn" id="webhookGenBtn">Generate new token</button>
+        <button class="btn secondary" id="webhookSaveBtn">Save token</button>
+        <button class="btn secondary" id="webhookCopyBtn">Copy HA config</button>
+      </div>
+      <p class="pw-hint">Paste into Home Assistant <code>configuration.yaml</code>, then point a button at each <code>rest_command</code>. Restart is rate-limited to one every 10 seconds, reboot to one a minute. Every attempt is logged with its source IP.</p>
+      <pre class="log" id="webhookYaml" style="max-height:220px">Save a token to see the config.</pre>
+    </div>
+    <div class="card">
       <h2>System</h2>
       <p class="pw-hint" style="margin-top:0">Reboot the whole Raspberry Pi. The app will come back automatically on boot.</p>
       <div class="row">
@@ -1650,6 +1755,14 @@ const PAGE_HTML = `<!doctype html>
     if ($('idlePauseEnabled')) $('idlePauseEnabled').checked = st.pauseIdleStreams !== false;
     if (st.scheduledRestart) { $('srEnabled').checked = !!st.scheduledRestart.enabled; $('srTime').value = st.scheduledRestart.time || '04:00'; }
     if (st.maintenanceWindow) { $('mwEnabled').checked = !!st.maintenanceWindow.enabled; $('mwTime').value = st.maintenanceWindow.time || '03:00'; $('mwAuto').checked = !!st.maintenanceWindow.autoUpdate; }
+    // Guarded deliberately. Everything between the /api/state fetch and
+    // show('app') is load-bearing for LOGIN: if any line here throws, the app
+    // pane never becomes visible and the user is left staring at the login
+    // screen with no obvious reason why. A cosmetic card must never be able to
+    // do that, so its failure is contained and logged instead.
+    try {
+      if ($('webhookToken')) { $('webhookToken').value = st.webhookToken || ''; renderWebhookYaml(); }
+    } catch (e) { console.error('[upv] webhook card render failed (ignored):', e); }
     // version + pause
     $('verBadge').textContent = 'v' + (state.version || '?');
     $('aboutVer').textContent = state.version || '?';
@@ -1800,7 +1913,7 @@ const PAGE_HTML = `<!doctype html>
               '<button class="btn secondary tile-mode" data-tile="' + t.index + '" data-mode="' + i +
               '" style="margin-right:6px">Mode ' + (i + 1) + '</button>').join('') + '</div>'
           : '<div class="muted" style="font-size:12px;margin-top:6px">No camera modes</div>';
-        const aspect = t.toolbarCount
+        const aspect = t.fitButtonCount
           ? '<button class="btn secondary tile-aspect" data-tile="' + t.index + '">Toggle fit</button>'
           : '';
         return '<div class="profile" style="margin-bottom:10px"><b>' + esc(t.name) + '</b>' +
@@ -1841,6 +1954,90 @@ const PAGE_HTML = `<!doctype html>
     try { await api('POST', '/api/pause'); toast('App stopping; auto-restart disabled', 'ok'); state.paused = true; $('pauseBadge').classList.remove('hidden'); applyRunState(true); } catch (e) { toast('Stop failed: ' + e.message, 'err'); } });
   $('resumeBtn').addEventListener('click', async () => {
     try { await api('POST', '/api/resume'); toast('App starting…', 'ok'); state.paused = false; $('pauseBadge').classList.add('hidden'); applyRunState(false); } catch (e) { toast('Start failed: ' + e.message, 'err'); } });
+  // ── Restart webhook ──
+  // Built with string concatenation rather than a template literal: this whole
+  // page lives inside a server-side template literal, so every \${ would need
+  // escaping and is easy to get wrong.
+  function renderWebhookYaml() {
+    const box = $('webhookYaml');
+    if (!box) return;
+    const tok = ($('webhookToken') ? $('webhookToken').value : '').trim();
+    if (!tok) {
+      box.textContent = 'No token set - the webhook is disabled and returns 503.';
+      return;
+    }
+    // location.host already carries the right address and port for this Pi.
+    const host = location.host;
+    const slug = (location.hostname || 'viewer').replace(/[^a-zA-Z0-9]+/g, '_').toLowerCase();
+    // NOTE: every backslash here is DOUBLED on purpose. This code is inside
+    // the server-side PAGE_HTML template literal, so a single \\n would be
+    // turned into a real newline when webserver.js loads - breaking these
+    // string literals across lines and making the whole <script> fail to
+    // parse in the browser. That is exactly what broke login in 2.1.8.
+    box.textContent =
+      'rest_command:\\n' +
+      '  restart_' + slug + ':\\n' +
+      '    url: "http://' + host + '/api/webhook/restart"\\n' +
+      '    method: post\\n' +
+      '    timeout: 10\\n' +
+      '    headers:\\n' +
+      '      X-UPV-Token: "' + tok + '"\\n' +
+      '\\n' +
+      '  reboot_' + slug + ':\\n' +
+      '    url: "http://' + host + '/api/webhook/reboot"\\n' +
+      '    method: post\\n' +
+      '    timeout: 10\\n' +
+      '    headers:\\n' +
+      '      X-UPV-Token: "' + tok + '"\\n' +
+      '\\n' +
+      '# Call from a script, automation or button:\\n' +
+      '#   service: rest_command.restart_' + slug + '   # app only, ~5s\\n' +
+      '#   service: rest_command.reboot_' + slug + '    # whole Pi, ~60s\\n';
+  }
+
+  // Attachment is guarded for the same reason the render call is: this runs in
+  // the same init pass that wires up the login button's siblings, and a throw
+  // here would abort the rest of the handler registration.
+  try {
+    if ($('webhookToken')) $('webhookToken').addEventListener('input', renderWebhookYaml);
+  } catch (e) { console.error('[upv] webhook input listener failed (ignored):', e); }
+
+  if ($('webhookGenBtn')) $('webhookGenBtn').addEventListener('click', async () => {
+    if (!confirm('Generate a new token? Any Home Assistant config using the old one will stop working until you update it.')) return;
+    try {
+      const d = await api('POST', '/api/webhook/token');
+      $('webhookToken').value = d.webhookToken || '';
+      if (state.settings) state.settings.webhookToken = d.webhookToken || '';
+      renderWebhookYaml();
+      toast('New token generated and saved', 'ok');
+    } catch (e) { toast('Failed: ' + e.message, 'err'); }
+  });
+
+  if ($('webhookSaveBtn')) $('webhookSaveBtn').addEventListener('click', async () => {
+    const tok = $('webhookToken').value.trim();
+    if (tok && (tok.length < 16 || /\\s/.test(tok))) {
+      toast('Token must be at least 16 characters with no spaces', 'err');
+      return;
+    }
+    try {
+      const d = await api('POST', '/api/settings', { webhookToken: tok });
+      if (d.settings) state.settings = d.settings;
+      renderWebhookYaml();
+      toast(tok ? 'Webhook token saved' : 'Webhook disabled', 'ok');
+    } catch (e) { toast('Failed: ' + e.message, 'err'); }
+  });
+
+  if ($('webhookCopyBtn')) $('webhookCopyBtn').addEventListener('click', async () => {
+    const txt = $('webhookYaml').textContent || '';
+    try {
+      await navigator.clipboard.writeText(txt);
+      toast('Copied to clipboard', 'ok');
+    } catch (_) {
+      // Clipboard API needs a secure context; this page is plain http.
+      toast('Copy failed - select the text and copy manually', 'err');
+    }
+  });
+
   $('rebootBtn').addEventListener('click', async () => { if (!confirm('Reboot the whole Raspberry Pi now?')) return;
     try { await api('POST', '/api/reboot'); toast('Rebooting Pi… (this page will disconnect)', 'ok'); } catch (e) { toast('Reboot failed: ' + e.message, 'err'); } });
   $('revealUiBtn').addEventListener('click', async () => {

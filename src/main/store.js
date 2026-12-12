@@ -292,6 +292,10 @@ const WEB_SETTINGS_DEFAULTS = {
   // On by default: it only ever stops streams that render no pixels.
   pauseIdleStreams: true,
   rememberTokens: [], // array of {token, created} for "remember me" login
+  // Shared secret for POST /api/webhook/restart, so Home Assistant (or a wall
+  // button driving it) can restart the viewer without a login session. Empty
+  // means the webhook is disabled and the route returns 503.
+  webhookToken: '',
 };
 
 /** Returns the web settings object, merged over defaults. */

@@ -66,4 +66,4 @@ Use [Maintenance and updates](Maintenance-and-Updates.md) to check the systemd t
 
 Include the viewer web version, Protect version, OS/session type, camera model where relevant, steps to reproduce and the smallest useful App log excerpt. Remove credentials, tokens, private addresses and camera identifiers before posting.
 
-[Open an issue](https://github.com/josh2893/unifi-protect-viewer/issues).
+[Return to the project](https://github.com/josh2893/unifi-protect-viewer).

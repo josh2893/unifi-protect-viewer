@@ -27,9 +27,9 @@ Turn a Raspberry Pi and monitor into an always-on UniFi Protect display. The vie
 
 This fork is maintained by **Josh Swift ([josh2893](https://github.com/josh2893))**, building on **Sebastian Loer's ([digital195](https://github.com/digital195))** original Electron application. It adds a web interface for managing the display, monitoring performance and maintaining the device remotely.
 
-![Original desktop application preview](screenshots/preview.png)
+![System Stats page showing sample device health and Chromium acceleration status](screenshots/web/system-stats.jpg)
 
-*Desktop application preview from [digital195's original project](https://github.com/digital195/unifi-protect-viewer). The remote web interface is described below.*
+*Web interface 2.2.1, running with demo data. The profiles, addresses, camera names, logs and system readings in these screenshots are samples.*
 
 ## What can it do?
 
@@ -73,7 +73,11 @@ Every page is available from the navigation bar at the top of the web interface.
 | [**Maintenance**](docs/wiki/Web-Interface.md#maintenance) | Run OS updates, save maintenance and restart schedules, or upload a project ZIP to update the installation. |
 | [**Settings**](docs/wiki/Web-Interface.md#settings) | Change GPU launch flags, update the web password, and check the web interface version. |
 
-See the [web interface guide](docs/wiki/Web-Interface.md) for instructions for all seven pages.
+| Profiles and startup | Tile and stream controls |
+| :---: | :---: |
+| [![Profiles page with sample saved views](screenshots/web/profiles.jpg)](docs/wiki/Web-Interface.md#profiles) | [![Tiles page with sample camera controls](screenshots/web/tiles.jpg)](docs/wiki/Web-Interface.md#tiles) |
+
+See the [illustrated web interface guide](docs/wiki/Web-Interface.md) for instructions and screenshots of all seven pages. Select any screenshot to open the full image.
 
 ## Documentation
 

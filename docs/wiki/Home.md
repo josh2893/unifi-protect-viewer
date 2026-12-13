@@ -15,13 +15,17 @@ These guides describe the **2.2.1 web interface**. Check **Settings → About** 
 | Guide | What it covers |
 | --- | --- |
 | [Installation](Installation.md) | Prerequisites, installer, first login and autostart |
-| [Web interface](Web-Interface.md) | Operating instructions for all seven pages |
+| [Web interface](Web-Interface.md) | Screenshots and operating instructions for all seven pages |
 | [Profiles and startup](Profiles-and-Startup.md) | Profile fields, saved views, keyboard, tray and CLI |
 | [Maintenance and updates](Maintenance-and-Updates.md) | Stop/start, schedules, OS updates, application updates and recovery |
 | [Automations and webhooks](Automations-and-Webhooks.md) | Home Assistant examples and token-authenticated restart/reboot |
 | [Configuration reference](Configuration-Reference.md) | Environment variables, storage, credentials and network access |
 | [Troubleshooting](Troubleshooting.md) | Loading, layout changes, performance and diagnostics |
 | [Building and development](Building-and-Development.md) | Source layout, build targets, portable mode and versioning |
+
+## About the screenshots
+
+The screenshots show the actual 2.2.1 web interface against a local, read-only documentation demo. Profiles, addresses, camera names, logs and system readings are sample data. They illustrate the controls and are not a performance benchmark.
 
 ## Credits and licence
 

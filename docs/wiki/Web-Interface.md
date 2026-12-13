@@ -2,9 +2,11 @@
 
 Open `http://<pi-address>:8088` and sign in. The top navigation contains seven pages. The web password is separate from the credentials stored in a Protect profile.
 
-This guide describes **web interface version 2.2.1**.
+This guide describes **web interface version 2.2.1**. Screenshots show the actual interface running against a local, read-only demo. Profiles, addresses, camera names, logs and system readings are sample data. Open an image to see it at full size.
 
 ## Profiles
+
+![Profiles, startup and live switching with demo profiles](../../screenshots/web/profiles.jpg)
 
 **Add or edit a view**
 
@@ -27,6 +29,8 @@ See [Profiles and startup](Profiles-and-Startup.md) for CLI overrides and monito
 
 ## System Stats
 
+![Sample device health and Chromium hardware acceleration status](../../screenshots/web/system-stats.jpg)
+
 Open this page to sample CPU, memory, root storage usage, temperature, load average, core count, uptime and hostname. Readings refresh approximately every two seconds while the page is open. Raspberry Pi GPU information shows V3D clock and throttling state.
 
 The hardware acceleration section separates three questions:
@@ -38,6 +42,8 @@ The hardware acceleration section separates three questions:
 Enabled flags do not guarantee hardware video decoding. Driver, codec and platform support still determine the actual result. An unavailable reading is shown as `n/a`.
 
 ## Tiles
+
+![Sample tile controls, idle stream pausing and stream cost](../../screenshots/web/tiles.jpg)
 
 1. Keep a Protect live view loaded on the display.
 2. Open **Tiles** and select **Refresh** if needed.
@@ -54,6 +60,8 @@ If camera controls stop working after a Protect update, select **Inspect page** 
 
 ## Control
 
+![Application, webhook, system and kiosk controls](../../screenshots/web/control.jpg)
+
 | Control | Effect |
 | --- | --- |
 | **Stop app (maintenance)** | Replaces the live view with a black page and stops camera decoding. The process and web interface remain available. |
@@ -69,6 +77,8 @@ Under **Restart Webhook**, generate or save a token to enable restart and reboot
 
 ## Logs
 
+![Application logs containing sample diagnostic entries](../../screenshots/web/logs.jpg)
+
 Choose **App log** or **System (journalctl)**, select a line count and press **Refresh**. Enable **Auto** for repeated refreshes while this page is open.
 
 Application logs help diagnose profile loading, Protect version detection, grid preparation and scheduled operations. System log access depends on the permissions of the account running the viewer.
@@ -76,6 +86,8 @@ Application logs help diagnose profile loading, Protect version detection, grid 
 Before sharing logs, remove private addresses, usernames and any other sensitive information.
 
 ## Maintenance
+
+![OS updates, schedules and project ZIP update controls](../../screenshots/web/maintenance.jpg)
 
 - **Run OS update now** runs the installed device update routine and streams its output.
 - **Maintenance Window** sets the daily time and whether automated OS updates should run.
@@ -88,6 +100,8 @@ After a successful ZIP update, use the offered **Restart app now** button to run
 Times use the device's local timezone. A daily app restart is skipped when it is within 30 minutes of the enabled maintenance window.
 
 ## Settings
+
+![Performance, web password and version settings](../../screenshots/web/settings.jpg)
 
 **Enable GPU hardware acceleration flags** controls Chromium launch options. Select **Save & restart app** to apply the change. Compare the resulting readings on **System Stats**.
 

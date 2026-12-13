@@ -1,408 +1,100 @@
-# <img src="src/img/128.png" width="40" height="40" valign="middle"> Unifi Protect Viewer
+<p align="center">
+  <img src="src/img/128.png" width="80" alt="UniFi Protect Viewer logo">
+</p>
 
-A clean Electron app that auto-logs into your Unifi Protect instance and presents the camera liveview in a distraction-free fullscreen layout — no headers, no navigation, no clutter.
+<h1 align="center">UniFi Protect Viewer</h1>
 
-> Tested with Unifi Protect **v2.x – v6.x** running on UDM-Pro / UDM-SE / CloudKey Gen2+.
+<p align="center">
+  A dedicated camera display for UniFi Protect, with remote management from your browser.
+</p>
 
-![Preview](screenshots/preview.png)
+<p align="center">
+  <a href="https://github.com/josh2893/unifi-protect-viewer/blob/master/WEBCONFIG_VERSION"><img src="https://img.shields.io/badge/Web_interface-2.2.1-2f80ed?style=for-the-badge&labelColor=171a23" alt="Web interface version 2.2.1"></a>
+  <a href="docs/wiki/Installation.md"><img src="https://img.shields.io/badge/Raspberry_Pi-Desktop-c51a4a?style=for-the-badge&logo=raspberrypi&logoColor=white&labelColor=171a23" alt="Raspberry Pi desktop"></a>
+  <a href="docs/wiki/Home.md"><img src="https://img.shields.io/badge/Documentation-Guides-36b37e?style=for-the-badge&logo=github&labelColor=171a23" alt="Documentation guides"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/josh2893/unifi-protect-viewer?style=for-the-badge&color=bd93f9&labelColor=171a23" alt="MIT licence"></a>
+</p>
 
----
+<p align="center">
+  <a href="docs/wiki/Installation.md">Get started</a> ·
+  <a href="#web-interface">Web interface</a> ·
+  <a href="docs/wiki/Home.md">Documentation</a> ·
+  <a href="https://github.com/josh2893/unifi-protect-viewer/issues">Report an issue</a> ·
+  <a href="https://github.com/digital195/unifi-protect-viewer">Original project</a>
+</p>
 
-## About this fork
+Turn a Raspberry Pi and monitor into an always-on UniFi Protect display. The viewer signs in, opens your saved live view, hides navigation and controls, and keeps the display focused on your cameras.
 
-This is [`digital195/unifi-protect-viewer`](https://github.com/digital195/unifi-protect-viewer)
-(**v1.1.5**) with a **remote web management interface** added, so Raspberry Pi kiosks can be
-configured from a desktop browser without physical access to each device.
+This fork is maintained by **Josh Swift ([josh2893](https://github.com/josh2893))**, building on **Sebastian Loer's ([digital195](https://github.com/digital195))** original Electron application. It adds a web interface for managing the display, monitoring performance and maintaining the device remotely.
 
-**Added on top of upstream:**
+![Original desktop application preview](screenshots/preview.png)
 
-- 🌐 **Web configuration interface** (`:8088`) — manage profiles, startup
-  settings and live view switching from any browser
-- 📊 **Live system stats** — CPU, memory, storage, temperature, GPU clock,
-  throttling state and Chromium's actual hardware-acceleration status
-- 🎚️ **Per-profile stream quality** — Low / Automatic / High, applied on load and
-  changeable live (a major CPU lever on a Pi)
-- 🛠️ **Maintenance tools** — stop/start the app, reboot the Pi, view logs, run OS
-  updates, scheduled restarts and a maintenance window
-- 🖱️ **Kiosk hardening** — hides the mouse cursor and Protect's control bar, with
-  a toggle to reveal them temporarily
-- 📦 **One-command Pi deployment** — [`setup.sh`](setup.sh) builds, installs,
-  configures autostart and sets up a narrow sudoers rule
+*Desktop application preview from [digital195's original project](https://github.com/digital195/unifi-protect-viewer). The remote web interface is described below.*
 
-**Documentation:**
+## What can it do?
 
-| Document | Purpose |
-|----------|---------|
-| [`INSTALL-REMOTE-CONFIG.md`](INSTALL-REMOTE-CONFIG.md) | Full install & feature guide for the web interface |
-| [`CLAUDE.md`](CLAUDE.md) | Architecture, conventions and hard-won gotchas (for AI coding agents and humans) |
+| Feature | What you get |
+| --- | --- |
+| **Dedicated camera display** | Automatic sign-in, fullscreen startup, a loading overlay, hidden navigation and session renewal. |
+| **Profiles and live switching** | Save multiple Protect views, choose the startup profile and display, and switch the screen remotely. |
+| **Stream and tile controls** | Set Low, Automatic or High quality, change supported camera modes, and toggle picture fit without a mouse at the display. |
+| **Performance visibility** | Check CPU, memory, storage, temperature, throttling and Chromium's reported hardware acceleration status. |
+| **Lower idle decoding** | Pause video streams that render no pixels and resume them when they become visible. Measure stream decoding cost when troubleshooting. |
+| **Remote operation** | Stop or start the live view, restart the application, reboot the Pi and temporarily reveal kiosk controls. |
+| **Maintenance and diagnostics** | Read logs, schedule restarts and OS updates, and install a project ZIP through a staged build with a backup of the previous installation. |
+| **Home Assistant automation** | Restart the viewer or reboot the Pi through token-authenticated webhooks. |
 
-**Quick start on a Raspberry Pi** (as the desktop user, *not* `sudo`):
+The Raspberry Pi installer provides the kiosk deployment workflow. The Electron application also has build targets for Windows, macOS and Linux. Device maintenance functions are intended for the installed Raspberry Pi environment.
 
-```bash
-chmod +x setup.sh
-./setup.sh
-sudo reboot
-```
+**Protect compatibility:** version 2.2.1 includes layout and picture-fit fixes for Protect 7.4. The application also retains earlier Protect automation paths. Protect UI changes can affect automation; include your Protect and viewer versions when [reporting a problem](https://github.com/josh2893/unifi-protect-viewer/issues).
 
-Then browse to `http://<pi-ip>:8088/` and log in with `admin` / `admin` — you'll
-be forced to set a new password.
+## Get started
 
-> ⚠️ The web interface handles NVR credentials over plain HTTP. Keep it on a
-> trusted management VLAN; never expose it to the internet.
+1. Follow the [Raspberry Pi installation guide](docs/wiki/Installation.md) on a Pi running a 64-bit desktop OS.
+2. Open `http://<pi-address>:8088` from a device on your management network.
+3. Sign in with the initial `admin` / `admin` credentials and set a new web password when prompted.
+4. Add your Protect live-view URL and credentials in **Profiles**, save it, choose the startup settings, then use **Switch now**.
 
----
+Use an account that can view the required Protect cameras. The web management password is separate from your Protect account.
 
-## Features
+The management interface uses HTTP and can control the device. Keep it on a trusted management network. [Network and credential details](docs/wiki/Configuration-Reference.md#network-and-credentials) are in the technical guides.
 
-- 🔐 **Auto-login** — credentials are stored securely and used on every start
-- 🖥️ **Fullscreen liveview** — all Unifi UI chrome is hidden automatically
-- 📋 **Multiple profiles** — save any number of NVRs or dashboards and switch between them instantly
-- ⚙️ **In-app configuration** — edit settings at any time without restarting (`F10` or tray menu)
-- 🔗 **URL-only mode** — quickly switch liveviews without re-entering credentials
-- 🔑 **Smart credential handling** — password is only overwritten when explicitly changed
-- ⏳ **Loading overlay** — animated screen while cameras initialise, with 20 s auto-fallback
-- 🔄 **Session auto-renewal** — re-logs in before the session token expires
-- 🪟 **System tray** — minimize to tray, show/hide, switch profiles, open settings, quit
-- 🔒 **Self-signed certificates** — accepted automatically
-- 💾 **Portable mode** — config stored next to the executable (USB-stick friendly)
-- 📐 **Persistent window geometry** — size and position remembered between sessions
-- 🚀 **Startup arguments** — set monitor, fullscreen and profile via command-line for kiosk/shortcut setups
+## Web interface
 
----
+Every page is available from the navigation bar at the top of the web interface.
 
-## Screenshots
+| Page | Use it to… |
+| --- | --- |
+| [**Profiles**](docs/wiki/Web-Interface.md#profiles) | Add or edit saved views, choose fullscreen startup and monitor, switch the live display, and apply stream quality. |
+| [**System Stats**](docs/wiki/Web-Interface.md#system-stats) | Check device health and distinguish enabled GPU flags from Chromium's actual acceleration status. |
+| [**Tiles**](docs/wiki/Web-Interface.md#tiles) | Manage available camera modes and picture fit, pause invisible streams, measure decoding cost, and inspect page controls. |
+| [**Control**](docs/wiki/Web-Interface.md#control) | Stop, start or restart the viewer, configure automation webhooks, reboot the Pi, and show or hide kiosk controls. |
+| [**Logs**](docs/wiki/Web-Interface.md#logs) | Read application or system logs, select the line count, and enable automatic refresh. |
+| [**Maintenance**](docs/wiki/Web-Interface.md#maintenance) | Run OS updates, save maintenance and restart schedules, or upload a project ZIP to update the installation. |
+| [**Settings**](docs/wiki/Web-Interface.md#settings) | Change GPU launch flags, update the web password, and check the web interface version. |
 
-### Liveview
-![Liveview](screenshots/liveview.png)
+See the [web interface guide](docs/wiki/Web-Interface.md) for instructions for all seven pages.
 
-### Profile selection
-![Profile selection](screenshots/profile-selection.png)
+## Documentation
 
-### Configuration – Connection / Profiles
-![Configuration – Connection / Profiles](screenshots/configuration-connection.png)
+Setup commands, configuration options and maintenance procedures are organized in the **[technical guides](docs/wiki/Home.md)**.
 
-### Configuration – Startup
-![Configuration – Startup](screenshots/configuration-startup.png)
+| Guide | Covers |
+| --- | --- |
+| [Installation](docs/wiki/Installation.md) | Raspberry Pi setup, first login and autostart. |
+| [Profiles and startup](docs/wiki/Profiles-and-Startup.md) | Live-view URLs, saved views, keyboard shortcuts, tray controls and CLI overrides. |
+| [Maintenance and updates](docs/wiki/Maintenance-and-Updates.md) | Pausing, schedules, ZIP updates, system files and recovery. |
+| [Automations and webhooks](docs/wiki/Automations-and-Webhooks.md) | Home Assistant examples, token configuration and response codes. |
+| [Configuration reference](docs/wiki/Configuration-Reference.md) | Environment variables, files, network access and credential storage. |
+| [Troubleshooting](docs/wiki/Troubleshooting.md) | Loading, sidebar, tile controls, performance and useful diagnostics. |
+| [Building and development](docs/wiki/Building-and-Development.md) | Build targets, portable mode, version numbering and documentation maintenance. |
 
-### Loading overlay
-![Loading overlay](screenshots/loading.png)
+## Credits and licence
 
-### Error page
-![Error page](screenshots/wrong_configuration.png)
+- **Josh Swift / [josh2893](https://github.com/josh2893)** — maintains this fork and its Raspberry Pi deployment, remote web management and maintenance features.
+- **Sebastian Loer / [digital195](https://github.com/digital195)** — original developer of the [Electron application](https://github.com/digital195/unifi-protect-viewer), including the viewer, profiles and Protect automation foundation.
+- Thanks to the contributors and users of both projects.
 
----
+Released under the **[MIT licence](LICENSE)**. The original copyright notice is retained alongside Josh Swift's notice for his contributions.
 
-## Profiles
-
-Unifi Protect Viewer supports saving **multiple profiles**. Each profile stores an independent set of:
-
-| Field            | Description                                                                     |
-|------------------|---------------------------------------------------------------------------------|
-| **Profile name** | A label shown in the sidebar and tray menu (e.g. "Front Entrance", "Warehouse") |
-| **Liveview URL** | Full URL to your liveview (copy from the browser address bar)                   |
-| **Username**     | Unifi Protect / UnifiOS login                                                   |
-| **Password**     | Your password                                                                   |
-
-Profiles can point to **different NVRs**, **different dashboards on the same NVR**, or anything else — there are no restrictions.
-
-### Profile selection on startup
-
-When **more than one profile** is saved and no startup profile has been set, the **profile selection screen** is shown on launch. Click any profile to start it immediately.
-
-Check **"Always start with this profile"** to skip the selection screen in the future and go straight to that profile's liveview. You can clear this preference at any time in the configuration editor.
-
-
-### Managing profiles
-
-Open the configuration editor (`F10` or tray → **Edit Configuration**).
-
-- **Add** a new profile with the **+** button in the sidebar
-- **Switch** between profiles by clicking them in the sidebar
-- **Delete** the active profile with the **Delete** button (at least one profile must remain)
-- **Set a startup profile** by enabling the **"Always start with this profile"** checkbox (only shown when more than one profile exists)
-
-![Configuration – profile editor with sidebar](screenshots/configuration-connection.png)
-
----
-
-## Configuration
-
-Start the application — the setup screen appears automatically on first launch.
-
-| Field            | Description                                                   |
-|------------------|---------------------------------------------------------------|
-| **Profile name** | Optional display label for this profile                       |
-| **Liveview URL** | Full URL to your liveview (copy from the browser address bar) |
-| **Username**     | Unifi Protect / UnifiOS login                                 |
-| **Password**     | Your password                                                 |
-
-### Edit Modes
-
-| Mode          | What changes                                               |
-|---------------|------------------------------------------------------------|
-| **URL only**  | Updates only the liveview URL – credentials stay unchanged |
-| **Full edit** | Allows updating username and/or password                   |
-
-The password field shows `unchanged` until you actually type something. The badge turns orange when a field has been modified.
-
-### Example URLs
-
-```
-# Protect 3.x / 4.x / 5.x
-https://192.168.1.1/protect/dashboard/635e65bd000c1c0387005a5f
-
-# Protect 2.x
-https://192.168.1.1/protect/liveview/635e65bd000c1c0387005a5f
-```
-
----
-
-## Keyboard Shortcuts
-
-| Key | Action |
-|---|---|
-| `F9` | Restart the application |
-| `F10` | Open profile selection (2+ profiles) or configuration editor (1 profile) |
-| `F11` | Toggle fullscreen |
-
-### F10 behaviour in detail
-
-| Context                                        | Result                             |
-|------------------------------------------------|------------------------------------|
-| Liveview, 1 profile saved                      | Opens the configuration editor     |
-| Liveview, 2+ profiles saved                    | Opens the profile selection screen |
-| Configuration / profile selection / error page | Opens the configuration editor     |
-
----
-
-## Command-line Arguments
-
-Startup arguments let you control **monitor**, **fullscreen mode** and the **profile** to load — directly from a shortcut, script or task scheduler. They are **runtime-only overrides** and do not modify saved settings.
-
-### Available arguments
-
-| Argument              | Description                                                                 |
-|-----------------------|-----------------------------------------------------------------------------|
-| `--monitor <n>`       | Launch on monitor **n** (1 = primary, 2 = second monitor, …)               |
-| `--fullscreen`        | Start in fullscreen mode                                                    |
-| `--profile <name>`    | Load the named profile on startup (case-insensitive, exact name match)      |
-
-**Behaviour:**
-- CLI arguments take **priority over saved startup settings** (they do not overwrite them).
-- If `--profile` is given but no profile with that name exists, the app falls back to the stored startup profile or the profile-selection screen as usual.
-- If `--monitor` exceeds the number of connected displays, it is clamped to the last available display.
-- `--fullscreen` and `--monitor` can be used independently — you can move to a different monitor without enabling fullscreen.
-
-### Examples
-
-**Windows – portable executable (PowerShell / Command Prompt):**
-
-```powershell
-# Start fullscreen on the second monitor with the "Warehouse" profile
-.\unifi-protect-viewer.exe --monitor 2 --fullscreen --profile "Warehouse"
-
-# Start on monitor 2 without fullscreen
-.\unifi-protect-viewer.exe --monitor 2 --profile "Front Door"
-
-# Start fullscreen on the primary monitor
-.\unifi-protect-viewer.exe --fullscreen
-
-# Start a specific profile without any display override
-.\unifi-protect-viewer.exe --profile "Office NVR"
-```
-
-**Development (`npm start`):**
-
-```bash
-# npm run start will not forward extra args directly, use node/electron instead:
-npx electron . --monitor 2 --fullscreen --profile "Warehouse"
-```
-
-**Windows Shortcut:**  
-Right-click your desktop shortcut → *Properties* → append the arguments to the **Target** field:
-
-```
-"C:\...\unifi-protect-viewer.exe" --monitor 2 --fullscreen --profile "Warehouse"
-```
-
-**Windows Task Scheduler:**  
-Set the **Program/script** to the `.exe` path and put the arguments in the **Add arguments** field:
-
-```
---monitor 2 --fullscreen --profile "Warehouse"
-```
-
-> 💡 **Tip:** Create one shortcut per camera location and pin them to your taskbar — each shortcut can target a different monitor, profile and fullscreen setting.
-
----
-
-## Tray Menu
-
-Right-click the system-tray icon for:
-
-**Show / Hide** · **Edit Configuration** · **Switch Profile** *(list of all saved profiles with the active one checked)* · **Restart** · **Reset & Restart** · **Quit**
-
-Clicking a profile in the **Switch Profile** submenu loads it immediately without restarting.
-
-![Tray menu with profile switcher](screenshots/tray-menu.png)
-
----
-
-## Installation
-
-Download a pre-built release from the Releases page, or build it yourself (see below).
-
----
-
-## Building
-
-### Prerequisites
-
-```bash
-npm install
-```
-
-### Local builds
-
-```bash
-# Current platform / arch (reads env vars or falls back to host)
-npm run build
-
-# Explicit targets
-npm run build:win:x64
-npm run build:win:ia32
-npm run build:mac:x64
-npm run build:mac:arm64
-npm run build:linux:x64
-npm run build:linux:arm64
-
-# Portable variants (append :portable to any target above)
-npm run build:win:x64:portable
-npm run build:linux:arm64:portable
-```
-
-All output lands in `builds/` and is automatically renamed to include the version:
-```
-builds/unifi-protect-viewer-win32-x64-1.0.0/
-builds/unifi-protect-viewer-win32-x64-1.0.0-portable/
-builds/unifi-protect-viewer-linux-arm64-1.0.0-portable/
-```
-
-### Build environment variables
-
-All build options are controlled via environment variables — no source files need to be changed.
-
-| Variable | Default | Description |
-|---|---|---|
-| `UPV_PLATFORM` | host platform | `win32` · `darwin` · `linux` |
-| `UPV_ARCH` | host arch | `x64` · `ia32` · `arm64` |
-| `UPV_PORTABLE` | `false` | `true` → portable build |
-| `UPV_OUT_DIR` | `builds` | output directory |
-| `UPV_ENCRYPTION_KEY` | `****` | encryption key for portable config store |
-
-**PowerShell example:**
-```powershell
-$env:UPV_PLATFORM="linux"; $env:UPV_ARCH="arm64"; $env:UPV_PORTABLE="true"
-node scripts/build.js
-```
-
----
-
-## Portable Mode
-
-When `UPV_PORTABLE=true`, the config is stored in a `store/` directory next to the executable instead of the OS user-data folder. All profiles are included. Ideal for USB sticks or kiosk setups.
-
-> ⚠️ Set a strong `UPV_ENCRYPTION_KEY` before distributing portable builds.
-
-Window size/position is **not** persisted in portable mode.
-
----
-
-## Project Structure
-
-```
-src/
-├── main.js                  # Electron entry point
-├── main/
-│   ├── app.js               # App bootstrap & lifecycle
-│   ├── cli.js               # CLI startup argument parser (--monitor, --fullscreen, --profile)
-│   ├── ipc.js               # IPC handler registration
-│   ├── store.js             # Persistent config storage – profiles, startup pref, window bounds
-│   ├── tray.js              # System-tray icon & context menu (incl. profile switcher)
-│   └── window.js            # Main window factory & load-failure handler
-├── html/
-│   ├── config.html          # Configuration / profile editor
-│   ├── profile-select.html  # Profile selection screen (shown on startup with 2+ profiles)
-│   ├── index.html           # Error / connection-failure page
-│   └── shared.css           # Shared design system (dark theme variables, components)
-├── js/
-│   ├── preload.js           # Electron preload – IPC bridge + all liveview automation
-│   └── liveview/            # Reference copies (not loaded at runtime)
-│       ├── utils.js         # Shared DOM utilities
-│       ├── overlay.js       # Loading overlay
-│       ├── login.js         # Auto-login handler
-│       ├── v2.js            # Liveview handler – Protect 2.x
-│       ├── v3.js            # Liveview handler – Protect 3.x
-│       └── v4.js            # Liveview handler – Protect 4.x / 5.x / 6.x / 7.x
-└── img/
-    └── 128.png / 128.ico / 128.icns / 512.png
-
-scripts/
-└── build.js                 # Universal build script (env-var driven)
-```
-
-> **Note on `src/js/liveview/`:** The Electron preload sandbox (`contextIsolation=true`) does not
-> allow loading local files via `require()`. All liveview logic is inlined directly into
-> `preload.js`. The files in `liveview/` are readable reference copies — edit them there and sync
-> changes into the matching section of `preload.js`.
-
-### Data model
-
-Each profile is stored as a JSON object in the encrypted config store:
-
-```jsonc
-{
-  "profiles": [
-    {
-      "id": "uuid-v4",
-      "name": "Living Room NVR",
-      "url": "https://192.168.1.1/protect/dashboard/635e…",
-      "username": "admin",
-      "password": "<encrypted>"
-    }
-  ],
-  "activeProfileId": "uuid-v4",   // currently loaded profile
-  "startupProfileId": "uuid-v4"   // auto-selected on launch (null = show selector)
-}
-```
-
-Existing single-profile installations are **migrated automatically** on first launch — no data is lost.
-
----
-
-## Development
-
-```bash
-npm start
-```
-
-Hot-reload via `electron-reloader`. Open DevTools via right-click inside the window.  
-All automation steps emit `[upv]`-prefixed log messages so you can follow every step in the console.
-
----
-
-## License
-
-[MIT](LICENSE) © 2026 Sebastian Loer — use it however you like, commercially or otherwise. Attribution appreciated.
-
----
-
-## AI Disclosure
-
-The refactoring, feature additions and documentation of this project were developed with the assistance of **Claude Sonnet 4.6** (Anthropic) via GitHub Copilot.
-
----
-
-## History
-
-Originally inspired by the [Unifi Protect Chrome App](https://github.com/digital195/unifi-protect-viewer/tree/caaec3523361f5494338b333426cc1af5a48707a) by remcotjeerdsma / digital195, which first had the idea of stripping the Unifi Protect UI chrome to show a clean camera liveview.
+This is an independent community project. It is not affiliated with or endorsed by Ubiquiti. UniFi and UniFi Protect are trademarks of their respective owner.

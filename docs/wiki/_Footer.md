@@ -1,0 +1,1 @@
+UniFi Protect Viewer · Maintained by [Josh Swift](https://github.com/josh2893) · Based on [Sebastian Loer / digital195's original project](https://github.com/digital195/unifi-protect-viewer) · [MIT licence](https://github.com/josh2893/unifi-protect-viewer/blob/master/LICENSE)

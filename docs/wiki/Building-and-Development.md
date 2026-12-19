@@ -91,9 +91,13 @@ Use `npm run test:coverage` for the supported coverage run. Test relevant UI beh
 
 ## Documentation maintenance
 
-The repository keeps reviewable wiki sources in [docs/wiki](Home.md). The GitHub Wiki must be enabled in repository settings before these pages can be published. Publish the Markdown files using their filenames as page titles. When publishing, remove the `.md` suffix from internal page links so they use GitHub Wiki routes. `Home.md` is the landing page; `_Sidebar.md` and `_Footer.md` provide navigation.
+The repository keeps reviewable wiki sources in [docs/wiki](Home.md). Publish the Markdown files using their filenames as page titles. When publishing, remove the `.md` suffix from internal page links so they use GitHub Wiki routes. `Home.md` is the landing page; `_Sidebar.md` and `_Footer.md` provide navigation.
 
-The existing desktop screenshots are inherited from the original project. New web interface screenshots can be added under `screenshots/web/`. Capture the actual interface against sample data, remove live credentials and private device information, and identify demo readings in the caption.
+Web interface screenshots are stored under `screenshots/web/`. They were captured from the shipping HTML using a local, read-only demo with sample API responses. The demo contains no live Protect connection or device commands.
+
+When refreshing images, capture the actual interface, check that all controls render correctly, and identify sample readings in the caption. The older desktop screenshots are inherited from the original project.
+
+The guide sources use repository-relative image paths. When publishing to the GitHub Wiki, replace `../../screenshots/` with `https://raw.githubusercontent.com/josh2893/unifi-protect-viewer/master/screenshots/` so the images load from the main repository.
 
 ## Attribution and development history
 
